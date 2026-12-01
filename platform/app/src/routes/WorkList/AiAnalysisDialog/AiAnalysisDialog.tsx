@@ -18,6 +18,7 @@ import OpenInNewIcon from '@mui/icons-material/OpenInNew';
 import PictureAsPdfIcon from '@mui/icons-material/PictureAsPdf';
 import RefreshIcon from '@mui/icons-material/Refresh';
 import AutorenewIcon from '@mui/icons-material/Autorenew';
+import ReplayIcon from '@mui/icons-material/Replay';
 import WarningAmberIcon from '@mui/icons-material/WarningAmber';
 import Button from '@mui/material/Button';
 import Box from '@mui/material/Box';
@@ -76,7 +77,14 @@ import {
 } from './findingPanels';
 import { buildCiaiReportHtml } from './buildCiaiReportHtml';
 import { buildReportViewerHtml } from './buildReportViewerHtml';
-import { AiStage, AiStudyState, STAGE_LABELS, describeAnalysis } from './aiPipeline';
+import {
+  AiStage,
+  AiStudyState,
+  STAGE_LABELS,
+  describeAnalysis,
+  reanalysisBlockedReason,
+  reanalysisConfirmText,
+} from './aiPipeline';
 import AiPipelineTracker from './AiPipelineTracker';
 import AiReviewBar from './AiReviewBar';
 import { AiReview, ReviewApi, sendViewedEvent } from './aiReview';
@@ -111,6 +119,11 @@ type Props = {
   aiState: AiStudyState;
   /** headInjury: the "Treat as head injury" box (CT studies only; undefined: the PACS decides). */
   onGenerateReport: (options?: { headInjury?: boolean }) => void;
+  /**
+   * Re-analysis (1.6.61): every image read again, then a new report; rejects
+   * with the reason when the PACS refuses. Omitted → no button.
+   */
+  onReanalyze?: (options?: { headInjury?: boolean }) => Promise<void>;
   loadResult: (options?: { force?: boolean }) => Promise<AiCompletePayload>;
   /** Original, heatmap and AI-marking images for a heatmap `frame_key`, as data URIs. */
   loadFrameImages: (
@@ -1022,6 +1035,7 @@ export default function AiAnalysisDialog({
   study,
   aiState,
   onGenerateReport,
+  onReanalyze,
   loadResult,
   loadFrameImages,
   review,
@@ -1406,6 +1420,29 @@ export default function AiAnalysisDialog({
     }
     setRawPayload(null);
     startReport();
+  };
+
+  // Re-analysis (1.6.61): the images are read again, then a new report is
+  // generated. Not while the AI works on the study, not after an accepted draft.
+  const reanalysisBlocked = reanalysisBlockedReason(aiState, review?.current?.decision);
+  const canReanalyze = Boolean(onReanalyze) && !reanalysisBlocked;
+  const handleReanalyze = () => {
+    if (!onReanalyze) {
+      return;
+    }
+    const injuryNote =
+      isCtStudy && headInjury && !foundInjury
+        ? '\n\nWith "Treat as head injury", the new report adds the bone-window fracture reading and the trauma checklist.'
+        : '';
+    if (!window.confirm(reanalysisConfirmText(aiState) + injuryNote)) {
+      return;
+    }
+    setRawPayload(null);
+    onReanalyze(isCtStudy ? { headInjury } : {}).catch(error =>
+      window.alert(
+        `Could not start the re-analysis: ${error instanceof Error ? error.message : 'unknown error'}.`
+      )
+    );
   };
 
   const renderPipelineState = () => {
@@ -2139,7 +2176,7 @@ export default function AiAnalysisDialog({
           </Tooltip>
         )}
 
-        {canRegenerate && headInjuryControl}
+        {(canRegenerate || canReanalyze) && headInjuryControl}
         {canRegenerate && (
           <Tooltip title="Run the report again on the same image analysis (no re-upload)">
             <span>
@@ -2151,6 +2188,21 @@ export default function AiAnalysisDialog({
                 sx={ACTION_BUTTON_SX}
               >
                 Regenerate
+              </Button>
+            </span>
+          </Tooltip>
+        )}
+        {canReanalyze && (
+          <Tooltip title="Read every image again with the AI, then generate a new report (no re-upload)">
+            <span>
+              <Button
+                variant="outlined"
+                onClick={handleReanalyze}
+                disabled={isLoadingResult}
+                startIcon={<ReplayIcon />}
+                sx={ACTION_BUTTON_SX}
+              >
+                Re-analyze
               </Button>
             </span>
           </Tooltip>

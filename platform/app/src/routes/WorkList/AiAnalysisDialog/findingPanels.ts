@@ -75,6 +75,8 @@ export function plainDescription(description?: string): string {
 // One short phrase per review reason, in plain words, for the badge. Order
 // matters: the first pattern that matches a reason names it.
 const SHORT_REASONS: [RegExp, string][] = [
+  // ai-analysis 1.6.60: the marking call failed (AI service error), not checked.
+  [/marking step failed/i, 'marking failed - regenerate'],
   // 1.6.53: reasons that fell through to "needs checking" (bone-window readings).
   [/not what this window is read for/i, 'not read in this window'],
   [/fracture reading is for head injury/i, 'no injury recorded'],
@@ -170,6 +172,21 @@ export function shortReasonLabels(reasons: string[]): string[] {
         ...labels.filter(label => label !== 'possible haemorrhage' && label !== 'no calcium density'),
       ]
     : labels;
+}
+
+/**
+ * The PDF's compact status (1.6.59): CONFIRMED, or VERIFY with the first short
+ * reason ("possible haemorrhage", "one slice only").
+ */
+export function shortStatusHtml(finding: { description?: string; reviewTier?: string }) {
+  const status = findingStatus(finding);
+  if (status !== 'pending') {
+    return `<span class="fp-status fp-status-${status}">${STATUS_LABELS[status]}</span>`;
+  }
+  const reason = shortReasons(finding.description)[0];
+  return `<span class="fp-status fp-status-pending">VERIFY</span>${
+    reason ? ` <span class="fp-reason">${escapeHtml(reason)}</span>` : ''
+  }`;
 }
 
 /** Status badge plus, for a pending finding, its short reasons. */
@@ -425,7 +442,9 @@ export function renderFindingPanelsHtml(
   findings: PanelFinding[],
   originalImage: string,
   meta: PanelMeta,
-  altText: string
+  altText: string,
+  // The PDF explains the heatmap once, on its first page (1.6.59).
+  options: { heatCaption?: boolean } = {}
 ) {
   // One box per place: findings sharing a box (two names for one spot) are
   // drawn once, in the first one's status colour, so their pills do not stack.
@@ -480,7 +499,12 @@ export function renderFindingPanelsHtml(
         boxed.map((finding, index) => markingHtml(finding, pills[index])).join(''),
         legend
       )}
-      ${panel('3. Heatmap', boxed.map(heatHtml).join(''), heatCaption(boxed.map(heatBasisOf)), true)}
+      ${panel(
+        '3. Heatmap',
+        boxed.map(heatHtml).join(''),
+        options.heatCaption === false ? '' : heatCaption(boxed.map(heatBasisOf)),
+        true
+      )}
     </div>`;
 }
 

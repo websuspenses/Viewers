@@ -17,6 +17,8 @@ import CloseIcon from '@mui/icons-material/Close';
 import Menu from '@mui/material/Menu';
 import MenuItem from '@mui/material/MenuItem';
 import AutoAwesomeIcon from '@mui/icons-material/AutoAwesome';
+import ReplayIcon from '@mui/icons-material/Replay';
+import { reanalysisBlockedReason, reanalysisConfirmText } from './AiAnalysisDialog/aiPipeline';
 import MuiIconButton from '@mui/material/IconButton';
 import MuiTooltip from '@mui/material/Tooltip';
 import MedicalInformationOutlinedIcon from '@mui/icons-material/MedicalInformationOutlined';
@@ -66,8 +68,12 @@ const getStatusBadgeVariant = (status: string) => {
   if (!status) {
     return 'neutral';
   }
-  if (status.startsWith('In-Progress')) {
+  if (status.startsWith('In-Progress') || status === 'New') {
     return 'neutral';
+  }
+  // Amber: a radiologist saved a draft, not submitted yet (1.6.61).
+  if (status.toLowerCase().startsWith('report in progress')) {
+    return 'warning';
   }
   // Lavender: a referral is waiting on another reader, distinct from "Ready" (sky).
   if (status.startsWith('Referral')) {
@@ -395,6 +401,26 @@ function WorkList({
 
   const handleCloseAiAnalysis = () => {
     setAiAnalysisStudy(null);
+  };
+
+  // "Re-analyze with AI" (1.6.61): every image read again, then a new report,
+  // without uploading the study again. Asks first.
+  const handleReanalyze = (studyInstanceUid: string) => {
+    handleClose();
+    const state = aiPipeline.getState(studyInstanceUid);
+    const blocked = reanalysisBlockedReason(state, aiReviews[studyInstanceUid]?.decision);
+    if (blocked) {
+      window.alert(`Re-analysis is not available: ${blocked.toLowerCase()}.`);
+      return;
+    }
+    if (!window.confirm(reanalysisConfirmText(state))) {
+      return;
+    }
+    aiPipeline.reanalyze(studyInstanceUid).catch(error =>
+      window.alert(
+        `Could not start the re-analysis: ${error instanceof Error ? error.message : 'unknown error'}.`
+      )
+    );
   };
 
   // A study opened before its row's decision loaded gets its own lookup.
@@ -738,6 +764,10 @@ function WorkList({
         }
       } else if (key === 'modalities' && currValue.length) {
         queryString.modalities = currValue.join(',');
+      } else if (key === 'status') {
+        if (currValue?.length) {
+          queryString.status = currValue.join(',');
+        }
       } else if (currValue !== defaultValue) {
         queryString[key] = currValue;
       }
@@ -995,8 +1025,8 @@ function WorkList({
             data-id={studyInstanceUid}
           >
             <StatusBadge
-              label={studyStatus || 'In-Progress'}
-              variant={getStatusBadgeVariant(studyStatus || 'In-Progress')}
+              label={studyStatus || 'New'}
+              variant={getStatusBadgeVariant(studyStatus || 'New')}
               isActive={isActive}
               dot
             />
@@ -1069,6 +1099,18 @@ function WorkList({
               >
                 <AutoAwesomeIcon />
                 AI Report
+              </MenuItem>
+              <MenuItem
+                className="wl-menu-ai"
+                disabled={Boolean(reanalysisBlockedReason(aiState, aiReviews[studyInstanceUid]?.decision))}
+                title={
+                  reanalysisBlockedReason(aiState, aiReviews[studyInstanceUid]?.decision) ||
+                  'Read every image again with the AI and generate a new report (no re-upload)'
+                }
+                onClick={() => handleReanalyze(studyInstanceUid)}
+              >
+                <ReplayIcon />
+                Re-analyze with AI
               </MenuItem>
               <MenuItem onClick={() => handleDocModal(isReportGenerated)}>View Study</MenuItem>
               <MenuItem onClick={() => handleSegmentationModal(isReportGenerated)}>
@@ -1245,6 +1287,7 @@ function WorkList({
           onGenerateReport={options =>
             aiPipeline.generateReport(aiAnalysisStudy.studyInstanceUid, options)
           }
+          onReanalyze={options => aiPipeline.reanalyze(aiAnalysisStudy.studyInstanceUid, options)}
           loadResult={options =>
             aiPipeline.loadReportResult(aiAnalysisStudy.studyInstanceUid, options)
           }
@@ -1403,6 +1446,8 @@ const defaultFilterValues = {
   },
   description: '',
   modalities: [],
+  // Status filter keys (study and AI), applied by the PACS (1.6.61).
+  status: [],
   // accession: '',
   sortBy: '',
   sortDirection: 'none',
@@ -1432,6 +1477,7 @@ function _getQueryFilterValues(params) {
     },
     description: params.get('description'),
     modalities: params.get('modalities') ? params.get('modalities').split(',') : [],
+    status: params.get('status') ? params.get('status').split(',') : [],
     // accession: params.get('accession'),
     sortBy: params.get('sortby'),
     sortDirection: params.get('sortdirection'),

@@ -14,6 +14,7 @@ import {
   fetchReportResult,
   isAnalysisIncomplete,
   normalizeStatus,
+  triggerReanalysis,
   triggerReportGeneration,
 } from './aiPipeline';
 
@@ -80,6 +81,9 @@ export default function useAiReportPipeline({
   const inFlight = useRef(new Set<string>());
   const emptyPolls = useRef(new Map<string, number>());
   const pollFailures = useRef(new Map<string, number>());
+  // The "Treat as head injury" choice made with a re-analysis, used for the
+  // report started when that analysis finishes (1.6.61).
+  const pendingHeadInjury = useRef(new Map<string, boolean>());
 
   const states = useMemo(() => {
     const next: Record<string, AiStudyState> = {};
@@ -169,6 +173,45 @@ export default function useAiReportPipeline({
     [authHeaders, baseUrl, clinicalHistory, forgetFrames, markTriggered, patchLive]
   );
 
+  // Re-analysis (1.6.61): every image read again, then a new report - started
+  // by the effect below when the analysis finishes, as after an upload. Rejects
+  // with the reason when the PACS refuses (the AI is already working on it).
+  const reanalyze = useCallback(
+    async (uid: string, { headInjury }: { headInjury?: boolean } = {}) => {
+      if (!baseUrl || !authHeaders) {
+        throw new Error('the PACS URL is not configured');
+      }
+      if (inFlight.current.has(`reanalyze:${uid}`)) {
+        return;
+      }
+      inFlight.current.add(`reanalyze:${uid}`);
+      try {
+        const total = await triggerReanalysis({ baseUrl, studyInstanceUid: uid, authHeaders });
+        emptyPolls.current.delete(uid);
+        pollFailures.current.delete(uid);
+        resultCache.current.delete(uid);
+        forgetFrames(uid);
+        markTriggered(uid, false);
+        if (headInjury === undefined) {
+          pendingHeadInjury.current.delete(uid);
+        } else {
+          pendingHeadInjury.current.set(uid, headInjury);
+        }
+        patchLive(uid, {
+          reanalysis: true,
+          triggered: false,
+          error: undefined,
+          reportReady: false,
+          reportProgress: null,
+          analysisProgress: { status: 'started', total, analyzed: 0, skipped: 0, failed: 0, pending: total },
+        });
+      } finally {
+        inFlight.current.delete(`reanalyze:${uid}`);
+      }
+    },
+    [authHeaders, baseUrl, forgetFrames, markTriggered, patchLive]
+  );
+
   const loadReportResult = useCallback(
     (uid: string, { force = false } = {}) => {
       if (!baseUrl) {
@@ -242,7 +285,9 @@ export default function useAiReportPipeline({
       // the plugin reads the missing images again first.
       if (state.stage === 'analyzed' && !isAnalysisIncomplete(state.analysis) && !triggered.has(uid)) {
         slots -= 1;
-        generateReport(uid);
+        const headInjury = pendingHeadInjury.current.get(uid);
+        pendingHeadInjury.current.delete(uid);
+        generateReport(uid, headInjury === undefined ? {} : { headInjury });
       }
     }
   }, [authHeaders, autoGenerate, baseUrl, generateReport, states, triggered]);
@@ -338,5 +383,5 @@ export default function useAiReportPipeline({
     []
   );
 
-  return { states, getState, generateReport, loadReportResult, loadFrameImages };
+  return { states, getState, generateReport, reanalyze, loadReportResult, loadFrameImages };
 }

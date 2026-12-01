@@ -6,7 +6,7 @@ import ArrowDownwardIcon from '@mui/icons-material/ArrowDownward';
 import UnfoldMoreIcon from '@mui/icons-material/UnfoldMore';
 import InboxOutlinedIcon from '@mui/icons-material/InboxOutlined';
 
-import { DateRangeFilter, ModalityFilter, TextFilter } from './WorklistFilters';
+import { DateRangeFilter, ModalityFilter, StatusFilter, TextFilter } from './WorklistFilters';
 
 export type SortDirection = 'ascending' | 'descending' | 'none';
 
@@ -124,6 +124,14 @@ export default function WorklistTable({
             options={modalityOptions}
             isDark={isDark}
             onChange={value => onFilterChange('modalities', value)}
+          />
+        );
+      case 'status':
+        return (
+          <StatusFilter
+            value={filterValues.status}
+            isDark={isDark}
+            onChange={value => onFilterChange('status', value)}
           />
         );
       default:

@@ -98,6 +98,20 @@ export type AiFindingSummary = {
   /** Head CT screen findings (ai-analysis 1.6.41): measured thickness and top-to-bottom extent in mm. */
   measured_thickness_mm?: number | null;
   measured_extent_mm?: number | null;
+  /**
+   * ai-analysis 1.6.57 (narrative_check.urgency_rank): 0 blood or a possible
+   * acute infarct, 1 air inside the skull, 2 another time-critical reading,
+   * 3 the rest. Sorted on after the severity, as the Impression orders them.
+   */
+  urgency?: number | null;
+  /** Head CT screen air (ai-analysis 1.6.58): the measured area in mm², sorted on after the thickness. */
+  measured_area_mm2?: number | null;
+  /** ai-analysis 1.6.59 (the PDF's image page): what the AI also describes ("mass effect"). */
+  associated?: string[];
+  /** Top-to-bottom extent of the lesion over its images, mm (ai-analysis 1.6.59). */
+  craniocaudal_mm?: number | null;
+  /** No size shown: air in the soft tissues is not measured (radiologist 2026-11-29). */
+  size_hidden?: boolean;
   severity?: string;
   confidence?: number;
   location?: string;
@@ -221,6 +235,13 @@ export type EvidenceFinding = {
   measured?: boolean;
   /** Its measured thickness in mm (null for air, measured by its spread). */
   measuredMm?: number | null;
+  /** AiFindingSummary.urgency (null for results before ai-analysis 1.6.57). */
+  urgency?: number | null;
+  /** AiFindingSummary.measured_area_mm2: air has no thickness (ai-analysis 1.6.58). */
+  measuredArea?: number | null;
+  /** AiFindingSummary.associated / craniocaudal_mm (ai-analysis 1.6.59). */
+  associated?: string[];
+  craniocaudalMm?: number | null;
   /** Measured position words, image span, and the model's words (technical appendix). */
   positionText?: string;
   imageRange?: number[] | null;
@@ -666,6 +687,11 @@ export type GroupedFinding = EvidenceFinding & {
   locations: string[];
 };
 
+/** Results before ai-analysis 1.6.57 carry no urgency: all alike, order unchanged. */
+function urgencyOf(finding: { urgency?: number | null }) {
+  return typeof finding.urgency === 'number' ? finding.urgency : 3;
+}
+
 function tierRank(tier: EvidenceTier) {
   return ['measured', 'reported'].indexOf(tier);
 }
@@ -752,10 +778,22 @@ export function groupEvidenceFindings(evidence: EvidenceFinding[]): GroupedFindi
     if (bySeverity !== 0) {
       return bySeverity;
     }
+    // Blood before air inside the skull before the other time-critical
+    // readings (ai-analysis 1.6.57; L. Durga: 4.5 mm² of air at the eyelid
+    // came before her 91 ml bleed, both high, ordered by finding ID).
+    const byUrgency = urgencyOf(left) - urgencyOf(right);
+    if (byUrgency !== 0) {
+      return byUrgency;
+    }
     // Head CT screen findings: the largest first, as in the Impression (1.6.41).
     const byMeasured = (right.measuredMm ?? 0) - (left.measuredMm ?? 0);
     if (byMeasured !== 0) {
       return byMeasured;
+    }
+    // Air has no thickness: the largest area first (ai-analysis 1.6.58).
+    const byArea = (right.measuredArea ?? 0) - (left.measuredArea ?? 0);
+    if (byArea !== 0) {
+      return byArea;
     }
 
     return left.findingId.localeCompare(right.findingId);
@@ -1252,7 +1290,11 @@ export function buildEvidenceFindings(
     // from before ai-analysis 1.6.5 carry no extent; their region size is
     // MedGemma's own text copied over, so comparing it with the estimate
     // would only compare the AI with itself — it is shown as not measured.
-    const imageMeasurement = markedBoxMeasurement(region, ownRegions.length);
+    // Air in the soft tissues is not measured (ai-analysis 1.6.59, radiologist
+    // 2026-11-29): its box is drawn without a size.
+    const imageMeasurement = finding.size_hidden
+      ? markedBoxMeasurement(undefined)
+      : markedBoxMeasurement(region, ownRegions.length);
     const narrativeMeasurement = parseMeasurement(finding.size_estimate);
     const consistency = classifyAgainstBox(imageMeasurement, narrativeMeasurement);
     const differenceMm =
@@ -1296,7 +1338,7 @@ export function buildEvidenceFindings(
         const otherHeat = heatBoxOf(other, finding.heat_basis);
         return {
           bbox: other.bbox as number[],
-          boxMm: extent.length === 2 ? extent : null,
+          boxMm: extent.length === 2 && !finding.size_hidden ? extent : null,
           heatBox: otherHeat,
           heatBasis: otherHeat ? finding.heat_basis || '' : '',
         };
@@ -1312,6 +1354,10 @@ export function buildEvidenceFindings(
         typeof finding.measured_thickness_mm === 'number' ||
         typeof finding.measured_extent_mm === 'number',
       measuredMm: typeof finding.measured_thickness_mm === 'number' ? finding.measured_thickness_mm : null,
+      urgency: typeof finding.urgency === 'number' ? finding.urgency : null,
+      measuredArea: typeof finding.measured_area_mm2 === 'number' ? finding.measured_area_mm2 : null,
+      associated: Array.isArray(finding.associated) ? finding.associated : [],
+      craniocaudalMm: typeof finding.craniocaudal_mm === 'number' ? finding.craniocaudal_mm : null,
     });
   });
 
@@ -1320,9 +1366,18 @@ export function buildEvidenceFindings(
     if (bySeverity !== 0) {
       return bySeverity;
     }
+    const byUrgency = urgencyOf(left) - urgencyOf(right);
+    if (byUrgency !== 0) {
+      return byUrgency;
+    }
     const byMeasured = (right.measuredMm ?? 0) - (left.measuredMm ?? 0);
     if (byMeasured !== 0) {
       return byMeasured;
+    }
+    // Air has no thickness: the largest area first (ai-analysis 1.6.58).
+    const byArea = (right.measuredArea ?? 0) - (left.measuredArea ?? 0);
+    if (byArea !== 0) {
+      return byArea;
     }
 
     const byScore = (right.imageScore ?? 0) - (left.imageScore ?? 0);
@@ -1403,8 +1458,11 @@ export function getMeasurementRange(evidence: EvidenceFinding[]) {
 
   const low = Math.min(...values);
   const high = Math.max(...values);
+  // As the table writes a box (markedBoxMeasurement): whole mm from 10 mm
+  // (the cover read "6-29.8 mm" beside a "30 × 28 mm" box in the table).
+  const fmt = (value: number) => (value >= 10 ? String(Math.round(value)) : trimNumber(value));
 
-  return low === high ? `${trimNumber(low)} mm` : `${trimNumber(low)}-${trimNumber(high)} mm`;
+  return fmt(low) === fmt(high) ? `${fmt(low)} mm` : `${fmt(low)}-${fmt(high)} mm`;
 }
 
 export function getMaxDifferenceMm(evidence: EvidenceFinding[]) {

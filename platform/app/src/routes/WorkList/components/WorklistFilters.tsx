@@ -226,6 +226,151 @@ export function ModalityFilter({
 }
 
 // ---------------------------------------------------------------------------
+// Status
+// ---------------------------------------------------------------------------
+
+/**
+ * The worklist's status filter (with ai-analysis 1.6.61). Applied by the PACS
+ * (plugin /dicom-web/allstudies `status`, study_status_keys / ai_status_key) to
+ * the 500 newest studies matching the other filters. Within a group any ticked
+ * status matches; with both groups used, a study must match both.
+ */
+export const STATUS_FILTER_GROUPS: { title: string; options: Option[] }[] = [
+  {
+    title: 'Study',
+    options: [
+      { value: 'new', label: 'New' },
+      { value: 'ready', label: 'Ready' },
+      { value: 'referral', label: 'Referral sent' },
+      { value: 'report_in_progress', label: 'Report in progress' },
+      { value: 'report_completed', label: 'Report completed' },
+      { value: 'emergency', label: 'Emergency' },
+      { value: 'other', label: 'Other' },
+    ],
+  },
+  {
+    title: 'AI',
+    options: [
+      { value: 'ai_none', label: 'Not analysed' },
+      { value: 'ai_analysis_in_progress', label: 'Analysis in progress' },
+      { value: 'ai_analysis_failed', label: 'Analysis failed' },
+      { value: 'ai_analysed', label: 'Analysis complete (no AI report)' },
+      { value: 'ai_report_in_progress', label: 'AI report in progress' },
+      { value: 'ai_report_completed', label: 'AI report completed' },
+      { value: 'ai_report_failed', label: 'AI report failed' },
+    ],
+  },
+];
+
+// In the active-filter chip an AI status says it is one: "AI: Analysis failed".
+const STATUS_LABELS: Record<string, string> = Object.fromEntries(
+  STATUS_FILTER_GROUPS.flatMap(group =>
+    group.options.map(option => [
+      option.value,
+      group.title === 'AI' && !option.label.startsWith('AI ') ? `AI: ${option.label}` : option.label,
+    ])
+  )
+);
+
+/** "Report completed", "AI report failed": the label of a status filter key. */
+export function statusFilterLabel(value: string) {
+  return STATUS_LABELS[value] || value;
+}
+
+export function StatusFilter({
+  value = [],
+  onChange,
+  isDark,
+}: {
+  value?: string[];
+  onChange: (value: string[]) => void;
+  isDark: boolean;
+}) {
+  const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+  const open = Boolean(anchor);
+  const selected = new Set(value);
+  const labels = value.map(statusFilterLabel);
+
+  const toggle = (status: string) => {
+    onChange(selected.has(status) ? value.filter(item => item !== status) : [...value, status]);
+  };
+
+  return (
+    <>
+      <button
+        type="button"
+        className={classnames('wl-select-btn', value.length && 'wl-select-btn--set')}
+        aria-haspopup="true"
+        aria-expanded={open}
+        aria-label={value.length ? `Status: ${labels.join(', ')}` : 'Status: all'}
+        onClick={event => setAnchor(event.currentTarget)}
+      >
+        <FilterListOutlinedIcon aria-hidden="true" />
+        <span className="wl-select-value">{summarize(labels) || 'All'}</span>
+        <KeyboardArrowDownIcon aria-hidden="true" />
+      </button>
+      <Popover
+        open={open}
+        anchorEl={anchor}
+        onClose={() => setAnchor(null)}
+        anchorOrigin={{ vertical: 'bottom', horizontal: 'left' }}
+        transformOrigin={{ vertical: 'top', horizontal: 'left' }}
+        PaperProps={popoverPaperProps(isDark, 268)}
+      >
+        {STATUS_FILTER_GROUPS.map((group, index) => (
+          <div
+            key={group.title}
+            className="wl-pop-section"
+          >
+            <p
+              className="wl-pop-title"
+              style={index ? { marginTop: 4 } : undefined}
+            >
+              {group.title}
+            </p>
+            <ul
+              className="wl-options"
+              role="menu"
+            >
+              {group.options.map(option => {
+                const checked = selected.has(option.value);
+                return (
+                  <li key={option.value}>
+                    <button
+                      type="button"
+                      role="menuitemcheckbox"
+                      aria-checked={checked}
+                      className="wl-option"
+                      onClick={() => toggle(option.value)}
+                    >
+                      {checked ? <CheckBoxIcon /> : <CheckBoxOutlineBlankIcon />}
+                      {option.label}
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        ))}
+        <div className="wl-pop-footer">
+          <span style={{ color: 'var(--wl-muted)', fontSize: 12 }}>
+            {value.length ? `${value.length} selected · newest 500 studies` : 'Showing all'}
+          </span>
+          <button
+            type="button"
+            className="wl-btn wl-btn--ghost"
+            disabled={!value.length}
+            onClick={() => onChange([])}
+          >
+            Clear
+          </button>
+        </div>
+      </Popover>
+    </>
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Date range
 // ---------------------------------------------------------------------------
 

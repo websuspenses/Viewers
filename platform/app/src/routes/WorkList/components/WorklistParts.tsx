@@ -8,7 +8,7 @@ import ChevronLeftIcon from '@mui/icons-material/ChevronLeft';
 import ChevronRightIcon from '@mui/icons-material/ChevronRight';
 import FirstPageIcon from '@mui/icons-material/FirstPage';
 
-import { describeDateRange } from './WorklistFilters';
+import { describeDateRange, statusFilterLabel } from './WorklistFilters';
 
 // ---------------------------------------------------------------------------
 // Copyable cell text
@@ -91,6 +91,13 @@ export function getActiveFilters(
       name: 'modalities',
       label: 'Modality',
       value: filterValues.modalities.join(', '),
+    });
+  }
+  if (Array.isArray(filterValues.status) && filterValues.status.length) {
+    filters.push({
+      name: 'status',
+      label: 'Status',
+      value: filterValues.status.map(statusFilterLabel).join(', '),
     });
   }
   return filters;

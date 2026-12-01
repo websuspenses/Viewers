@@ -14,32 +14,24 @@
 import {
   AiCompletePayload,
   AiFindingSummary,
-  CONSISTENCY_LABELS,
   EvidenceFinding,
   GroupedFinding,
   buildAllFindingRecords,
   buildEvidenceFindings,
   formatDicomDate,
-  formatFindingScore,
   frameImageKey,
   getAnomalyFindings,
   getImageSrc,
-  getMeasurementRange,
   getReportableFindings,
   isPhysiological,
   isReportableFinding,
   getTier,
   groupEvidenceFindings,
-  TIER_LABELS,
-  studyHeadline,
-  summarizeStudySeverities,
-  worstSeverity,
 } from './aiReportModel';
 import {
   escapeHtml,
   renderSafeReportMarkdown,
   splitReportSections,
-  stripLowPriorityFindings,
 } from './reportMarkdown';
 import {
   FINDING_PANEL_CSS,
@@ -47,8 +39,8 @@ import {
   plainDescription,
   shortReasonLabels,
   renderFindingPanelsHtml,
-  renderMarkingThumbHtml,
   shortReasons,
+  shortStatusHtml,
   STATUS_LABELS,
   statusBadgeHtml,
   verifyReasons,
@@ -82,6 +74,12 @@ export type ReportBuildOptions = {
    * coordinates).
    */
   includeSpecificationAppendix?: boolean;
+  /**
+   * Append the technical appendix (why findings are pending, the AI reports
+   * set aside, the AI's own wording, image identifiers). Off: the clinical PDF
+   * leaves it out (1.6.59); the data stays in the stored result.
+   */
+  includeTechnicalAppendix?: boolean;
   generatedAt?: Date;
 };
 
@@ -90,12 +88,35 @@ export type ReportBuildOptions = {
  * report replaces it with an anomaly-only table, so the section is dropped to
  * avoid printing ~200 rows of normal anatomy.
  */
-// "AI Limitations" (ai-analysis 1.6.51): the same list as the cover's, printed
-// there once (plan B3); the report editor and the Word report keep the section.
-const REPLACED_NARRATIVE_SECTIONS = [/^all findings/i, /^ai limitations/i];
-
 /** A finding with an evidence page: its name, the page's image number, its marked frame. */
 type NarrativeImage = { name: string; number: number; thumb: string };
+
+// The first page and the image-page headers (1.6.59).
+const SUMMARY_CSS = `
+  .sheet-summary .statusbar { margin: 0 0 3mm; }
+  .summary-facts { display: grid; grid-template-columns: 27mm 1fr 27mm 1fr; font-size: 8pt; border: 1px solid var(--line); border-bottom: 0; margin-bottom: 2.5mm; }
+  .summary-facts .key { background: var(--panel); color: var(--muted); font-weight: bold; font-size: 6.5pt; letter-spacing: 0.04em; text-transform: uppercase; padding: 1mm 2mm; border-bottom: 1px solid var(--line); }
+  .summary-facts .val { padding: 1mm 2mm; border-bottom: 1px solid var(--line); }
+  .summary-facts .val.wide { grid-column: span 3; }
+  h2.compact { font-size: 10.5pt; color: var(--navy); margin: 2.5mm 0 1.2mm; }
+  table.grid.summary-table th, table.grid.summary-table td { font-size: 7.5pt; padding: 1.3mm 2mm; }
+  .summary-none { margin-top: 0; }
+  .impression { font-size: 8pt; line-height: 1.4; }
+  .impression ol, .impression ul { margin: 0 0 1mm; padding-left: 5mm; }
+  .impression li { margin-bottom: 0.8mm; }
+  .impression p { margin: 0 0 1mm; }
+  .scope { border: 1px solid var(--line); background: var(--panel); padding: 1.8mm 3mm; margin-top: 2.5mm; font-size: 6.5pt; color: #3d4c5a; line-height: 1.4; break-inside: avoid; page-break-inside: avoid; }
+  .scope-title { font-weight: bold; color: var(--navy); font-size: 7pt; letter-spacing: 0.05em; text-transform: uppercase; margin-bottom: 1mm; }
+  .scope-line { margin-bottom: 0.6mm; }
+  .scope-alert { color: #b3261e; font-weight: bold; }
+  .summary-disclaimer { margin-top: 2mm; padding: 1.5mm 3mm; font-size: 6.5pt; line-height: 1.35; }
+  .ev-series { font-size: 8pt; color: var(--muted); margin: -1mm 0 2mm; }
+  .ev-head { border-left: 1mm solid var(--line-strong); padding: 0.8mm 0 0.8mm 3mm; margin-bottom: 2.5mm; break-inside: avoid; page-break-inside: avoid; }
+  .ev-title { font-size: 9.5pt; color: var(--navy); }
+  .ev-title .id { font-size: 8pt; color: var(--muted); margin-right: 1mm; }
+  .ev-meta { font-size: 8pt; margin-top: 0.8mm; }
+  .ev-notes { font-size: 8pt; color: #3d4c5a; margin-top: 0.8mm; line-height: 1.45; }
+`;
 
 const IMAGE_TOKEN = /@@AIIMG(\d+)@@/g;
 const BLOCK_START = '@@AIBLOCK@@';
@@ -610,15 +631,16 @@ const STATUS_TEXT: Record<'draft' | 'verified', string> = {
   verified: 'RADIOLOGIST VERIFIED',
 };
 
-function sheetHeader(logoUrl: string, draftId: string, status: 'draft' | 'verified') {
+function sheetHeader(logoUrl: string, draftId: string, status: 'draft' | 'verified', withStatus = true) {
   const statusLabel = STATUS_TEXT[status];
   const statusClass = status === 'draft' ? 'ident-draft' : 'ident-verified';
+  // The first page has the status in its banner (1.6.59): not twice.
   return `
     <header class="sheet-header">
       <img src="${logoUrl}" alt="CIAI Teleradiology" />
       <div class="ident">
         <strong>AI ANALYSIS REPORT</strong>
-        <span class="${statusClass}">${escapeHtml(statusLabel)} | ${escapeHtml(draftId)}</span>
+        ${withStatus ? `<span class="${statusClass}">${escapeHtml(statusLabel)} | ${escapeHtml(draftId)}</span>` : ''}
       </div>
     </header>
   `;
@@ -666,297 +688,161 @@ function makeSheet(body: string, sectionLabel: string, header: string, tail = ''
   `;
 }
 
-/** A sheet whose last block and footer stay together (flowing content). */
-function makeFlowingSheet(blocks: string[], sectionLabel: string, header: string) {
-  const last = blocks[blocks.length - 1] || '';
-  return `
-    <section class="sheet sheet-flow">
-      ${header}
-      <div class="sheet-body">${blocks.slice(0, -1).join('')}
-        <div class="keep-with-footer">${last}${sheetFooter(sectionLabel)}</div>
-      </div>
-    </section>
-  `;
-}
-
 function sectionHeading(title: string) {
   return `<h2 class="section">${escapeHtml(title)}</h2><div class="section-rule"></div>`;
 }
 
-type CoverTotals = {
-  anomalies: AiFindingSummary[];
-  grouped: GroupedFinding[];
-  measured: GroupedFinding[];
-  reported: GroupedFinding[];
-  excludedCount: number;
-  lowSeverityCount: number;
-  setAsideCount: number;
-  /** Low-rated findings pending verification: not in the table, listed at the end. */
-  lowPendingCount: number;
-  /** Head CT screen candidates (not findings) and their image pages, numbered after the findings' images. */
-  candidateCount: number;
-  candidateImages: number[];
-};
-
-/** "1 finding" / "2 findings". */
-function plural(count: number, one: string, many: string) {
-  return `${count} ${count === 1 ? one : many}`;
+/** Clinical indication on the first page, from the study and request data (1.6.59). */
+function clinicalIndication(payload: AiCompletePayload, study: ReportBuildOptions['study']) {
+  const info = payload.study_info || {};
+  const parts: string[] = [];
+  const description = String(info.study_description || study.description || '').trim();
+  if (description) {
+    parts.push(description);
+  }
+  if (info.head_injury === true) {
+    parts.push(`Head injury recorded${info.head_injury_source ? ` (${info.head_injury_source})` : ''}`);
+  }
+  const notes = String(info.clinical_history || '').trim();
+  // The injury source already quotes the notes when it came from them.
+  if (notes && !String(info.head_injury_source || '').includes(notes.slice(0, 40))) {
+    parts.push(`Clinical notes: ${notes.length > 160 ? `${notes.slice(0, 157)}...` : notes}`);
+  } else if (!notes && info.head_injury !== true) {
+    parts.push('No clinical history available to the AI');
+  }
+  return `${parts.map(part => part.replace(/\.\s*$/, '')).join('. ')}.`;
 }
 
-// The AI's size wording against the marked box of a finding the checks
-// confirmed: a note, not a request to verify next to a CONFIRMED badge.
-const CONFIRMED_MISMATCH_LABEL = 'AI estimate larger than marked box';
-
-/**
- * What this AI version does not detect in the study (ai-analysis >= 1.6.34:
- * brain MRI, head CT), the Impression's limitation lines. On the cover, so the
- * study result is never read as normal (radiologist feedback 2026-11-06: a
- * head injury with an extradural haematoma read "No AI finding passed").
- */
-// About this many characters fill a printed line of the cover's verdict box.
-const COVER_LINE_CHARS = 104;
-// Verdict-box lines (limitations and names to verify first) from which the
-// cover is set tighter, and from which the paragraph on the panels goes.
-const COVER_TIGHT_LINES = 9;
-const COVER_TIGHTEST_LINES = 14;
-
-function renderLimitations(payload: AiCompletePayload) {
-  const lines = (payload.limitations || []).filter(Boolean);
-  return lines.length
-    ? `<div class="detail limitation">${lines.map(line => escapeHtml(line)).join('<br/>')}</div>`
-    : '';
+/** The narrative's Technique without the list of series not read (1.6.59: one or two lines). */
+function techniqueText(sections: { title?: string; body: string }[]) {
+  const section = sections.find(item => /^technique/i.test(item.title || ''));
+  return (section?.body || '')
+    .replace(/\s+/g, ' ')
+    .replace(/\s*Not read by the AI:.*$/i, '')
+    .trim();
 }
 
-/**
- * " · 3 head CT screen candidates (Images 2-4, not findings)" for the cover's
- * count line, "" without candidates.
- */
-function candidateNote(count: number, images: number[]) {
-  if (!count) {
+/** The narrative's Impression, with each finding linked to its image page. */
+function impressionHtml(sections: { title?: string; body: string }[], images: NarrativeImage[]) {
+  const section = sections.find(item => /^impression/i.test(item.title || ''));
+  if (!section) {
     return '';
   }
-  const pages = images.length
-    ? `${images.length === 1 ? 'Image' : 'Images'} ${
-        images.length === 1 ? images[0] : `${images[0]}&ndash;${images[images.length - 1]}`
-      }, `
-    : '';
-  return ` &middot; <b>${count}</b> head CT screen ${count === 1 ? 'candidate' : 'candidates'} (${pages}not findings)`;
+  return withImageLinks(
+    renderSafeReportMarkdown(markImageReferences(section.title || 'Impression', section.body, images)),
+    images
+  );
 }
 
-function renderCoverBody(
+/**
+ * The first page (1.6.59, radiologist-facing layout): status, patient and
+ * study, the findings table, the Impression and what the AI covers. It
+ * replaces the cover, the findings-table sheets and the narrative report.
+ */
+function renderSummaryPage(
   options: ReportBuildOptions,
   draftId: string,
-  totals: CoverTotals
+  rows: GroupedFinding[],
+  imageOf: Map<GroupedFinding, number>,
+  impression: string,
+  technique: string
 ): { body: string; tail: string } {
-  const { payload, study, logoUrl } = options;
-  const {
-    grouped,
-    measured,
-    reported,
-    excludedCount,
-    lowSeverityCount,
-    setAsideCount,
-    lowPendingCount,
-    candidateCount,
-    candidateImages,
-  } = totals;
+  const { payload, study } = options;
   const patient = payload.patient_info || {};
   const studyInfo = payload.study_info || {};
-  // Severity is reported over the findings that survive grouping, not over the
-  // raw entry list where two thirds are duplicates and background noise. The
-  // study result is set by the confirmed findings; the flagged ones rated
-  // medium or above are named on their own line.
-  const { confirmed: counts, toVerify, verifyFirst } = summarizeStudySeverities(grouped);
-  const worst = worstSeverity(counts);
-  // worstSeverity falls back to "low" with nothing confirmed: a LOW badge
-  // beside "No AI finding passed the automated checks" read as a low-severity
-  // result on a study with a possible hyperacute infarct (2026-10-31).
-  const anyConfirmed = counts.critical + counts.high + counts.medium + counts.low > 0;
-  const images = new Set(measured.filter(finding => finding.frameKey).map(frameImageKey)).size;
-  const headline = studyHeadline(payload, grouped);
-
-  // The tiles count findings, not image pages: head CT screen candidates have
-  // image pages too (Durga 2026-11-21: "Marked on 1 image" beside four image
-  // pages read as a wrong count).
-  const tiles: [string, string][] = [
-    [
-      String(measured.length),
-      `${measured.length === 1 ? 'Finding' : 'Findings'} marked on ${images} image${images === 1 ? '' : 's'}`,
-    ],
-    [String(reported.length), `${reported.length === 1 ? 'Finding' : 'Findings'} not marked on an image`],
-    [getMeasurementRange(measured), 'Marked box sizes'],
-    // Low-rated pending findings too: the Impression lists them under verification.
-    [String(toVerify + lowPendingCount), 'Flagged for verification'],
-  ];
-
-  const analysedSeries = payload.total_series_analyzed ?? 0;
-  const studySeries = payload.total_series_in_study;
-  const seriesText =
-    typeof studySeries === 'number' && studySeries !== analysedSeries
-      ? `${analysedSeries} of ${studySeries} series analysed`
-      : `${analysedSeries} series`;
-  // At most three names; the cover has room for about two lines here.
-  const verifyNames = verifyFirst.slice(0, 3);
-  const verifyMore = verifyFirst.length - verifyNames.length;
-  // Printed lines of the verdict box's text that varies by study.
-  const verdictLines =
-    (payload.limitations || [])
-      .filter(Boolean)
-      .reduce((sum, line) => sum + Math.ceil(line.length / COVER_LINE_CHARS), 0) +
-    Math.ceil(verifyNames.map(finding => `${finding.name} (medium)`).join(', ').length / COVER_LINE_CHARS) +
-    // The count line runs to a second line with the screen candidates.
-    (candidateCount ? 1 : 0);
-
+  const analysed = payload.total_series_analyzed ?? 0;
+  const inStudy = payload.total_series_in_study;
+  const series =
+    typeof inStudy === 'number' && inStudy !== analysed
+      ? `${analysed} of ${inStudy} series analysed`
+      : `${analysed} series analysed`;
   const facts: [string, string][] = [
     ['Patient', patient.patient_name || study.patientName || 'Not available'],
     [
       'Sex / ID',
-      [patient.patient_sex, patient.patient_id ? `ID ${patient.patient_id}` : '']
-        .filter(Boolean)
-        .join('  |  ') || 'Not available',
+      [patient.patient_sex, patient.patient_id ? `ID ${patient.patient_id}` : ''].filter(Boolean).join('  |  ') ||
+        'Not available',
     ],
     ['Study date', formatDicomDate(studyInfo.study_date || study.date)],
-    ['Study UID', study.studyInstanceUid],
-    [
-      'Coverage',
-      `${seriesText}  |  ${payload.total_frames_processed ?? 0} frames  |  ${plural(
-        (payload.findings_summary || []).length,
-        'entry reviewed',
-        'entries reviewed'
-      )}  |  ${plural(totals.anomalies.length, 'anomaly', 'anomalies')}  |  ${
-        grouped.length
-      } in the findings table (duplicates merged)`,
-    ],
+    ['Series analysed', `${series}  |  ${payload.total_frames_processed ?? 0} images`],
+    ['Clinical indication', clinicalIndication(payload, study)],
   ];
-
-  const compact = (payload.limitations || []).filter(Boolean).length ? ' is-compact' : '';
-  const tight =
-    verdictLines >= COVER_TIGHTEST_LINES
-      ? ' is-tight is-tightest'
-      : verdictLines >= COVER_TIGHT_LINES
-        ? ' is-tight'
-        : '';
-  const body = `
-    <div class="cover-brand${compact}">
-      <img src="${logoUrl}" alt="CIAI Teleradiology" />
-      <div class="stamp">
-        <b>AI ANALYSIS REPORT</b>
-        <span class="${
-          options.reportStatus === 'verified' ? 'ident-verified' : 'ident-draft'
-        }">${escapeHtml(STATUS_TEXT[options.reportStatus || 'draft'])}</span><br />
-        ${escapeHtml(draftId)}
-      </div>
-    </div>
-    <div class="hero${compact}">
-      <h1>CIAI TELERADIOLOGY${compact ? ' ' : '<br />'}AI PART</h1>
-      <div class="pipeline">ORIGINAL DICOM&nbsp;&nbsp;|&nbsp;&nbsp;AI MARKING &amp; MEASUREMENTS&nbsp;&nbsp;|&nbsp;&nbsp;AI HEATMAP</div>
-    </div>
-    <p class="cover-tagline${compact}">AI evidence should never hide the diagnostic image.</p>
-    <p class="cover-lede${compact}${tight}">
-      Each marked image is shown three times, with every finding on it listed above: the original
-      frame as the AI read it; the AI's box with its size (blue: passed the automated checks, amber:
-      pending verification) - measured from DICOM pixel spacing, an upper bound, not a traced outline;
-      and a heatmap centred on the CT density measured inside the box, or on the box, which shows
-      where the AI marked the finding, not an AI probability. Every finding still needs radiologist
-      verification; the radiologist remains the final decision-maker.
-    </p>
-
-    <div class="statusbar ${options.reportStatus === 'verified' ? 'is-verified' : ''}">
-      ${escapeHtml(STATUS_TEXT[options.reportStatus || 'draft'])}
-    </div>
-    <div class="verdict ${
-      worst === 'critical' ? 'is-critical' : verifyFirst.length ? 'is-verify' : ''
-    }${tight}">
-      <div class="verdict-badges">
-        <span class="sev ${severityClass(worst)}">${escapeHtml(
-          anyConfirmed ? worst : 'None confirmed'
-        )}</span>
-        ${verifyFirst.length ? '<span class="sev sev-verify">Verify first</span>' : ''}
-      </div>
-      <div>
-        <div class="headline">Study result: ${escapeHtml(headline)}</div>
-        <div class="detail">
-          <b>${measured.length}</b> ${measured.length === 1 ? 'finding' : 'findings'} marked on an image &middot;
-          <b>${reported.length}</b> not marked${candidateNote(candidateCount, candidateImages)}
-          &nbsp;|&nbsp; confirmed: ${counts.critical} critical &middot; ${counts.high} high &middot; ${counts.medium} medium
-        </div>
-        ${
-          verifyFirst.length
-            ? `<div class="detail"><b>To verify first:</b> ${verifyNames
-                .map(
-                  finding =>
-                    `${escapeHtml(finding.name)} (${escapeHtml(finding.severity || 'medium')}${
-                      // The review's label already says it (1.6.36 "Possible acute haemorrhage - ...").
-                      /^possible /i.test(finding.name || '')
-                        ? ''
-                        : /possible acute infarct/i.test(finding.description || '')
-                        ? ', possible acute infarct'
-                        : /possible haemorrhage/i.test(finding.description || '')
-                        ? ', possible haemorrhage'
-                        : /possible pneumocephalus/i.test(finding.description || '')
-                        ? ', possible pneumocephalus'
-                        : ''
-                    })`
-                )
-                .join(', ')}${verifyMore ? `, and ${verifyMore} more` : ''}</div>`
-            : ''
-        }
-        <div class="detail">
-          ${[
-            excludedCount
-              ? `${plural(excludedCount, 'normal-structure or negative entry', 'normal-structure and negative entries')} excluded`
-              : '',
-            lowSeverityCount
-              ? `${plural(lowSeverityCount, 'low-severity finding', 'low-severity findings')} kept out of the table (listed at the end)`
-              : '',
-            'repeat observations of the same finding across slices merged.',
-          ]
-            .filter(Boolean)
-            .join('; ')
-            .replace(/^./, first => first.toUpperCase())}${
-            setAsideCount
-              ? ` ${plural(setAsideCount, 'AI report', 'AI reports')} set aside by the automated checks
-                 (listed with the reasons at the end).`
-              : ''
-          }
-        </div>
-        ${renderLimitations(payload)}
-      </div>
-    </div>
-
-    <div class="tiles${compact}${tight}">
-      ${tiles
+  const tableRows = rows
+    .map(finding => {
+      const image = imageOf.get(finding);
+      const marked = finding.tier === 'measured';
+      const slice = marked ? (finding.sliceLabel || '').replace(/^Image\s+/i, '') : '';
+      return `
+      <tr>
+        <td>${severityTag(finding.severity)}</td>
+        <td class="id">${escapeHtml(finding.findingId || '—')}</td>
+        <td><b>${escapeHtml(finding.name)}</b><div class="badge-line">${shortStatusHtml(finding)}</div></td>
+        <td>${escapeHtml(finding.locations.join('; ') || finding.location || '—')}</td>
+        <td>${escapeHtml(marked && finding.imageMeasurement.measurable ? finding.imageMeasurement.display : '—')}</td>
+        <td>${escapeHtml(slice || '—')}${
+          image ? `<div><a class="img-ref" href="#ai-image-${image}">Image ${image}</a></div>` : ''
+        }</td>
+      </tr>`;
+    })
+    .join('');
+  const table = rows.length
+    ? `<table class="grid summary-table">
+        <thead>
+          <tr>
+            <th style="width:10%">Severity</th>
+            <th style="width:13%">ID</th>
+            <th style="width:35%">Finding</th>
+            <th style="width:17%">Location</th>
+            <th style="width:12%">Box size</th>
+            <th style="width:13%">Slice #</th>
+          </tr>
+        </thead>
+        <tbody>${tableRows}</tbody>
+      </table>`
+    : '<p class="note summary-none">No AI finding passed the automated checks.</p>';
+  const limitations = (payload.limitations || []).filter(Boolean);
+  const scope = `
+    <div class="scope">
+      <div class="scope-title">Technique &amp; AI scope</div>
+      ${technique ? `<div class="scope-line"><b>Technique:</b> ${escapeHtml(technique)}</div>` : ''}
+      ${limitations
         .map(
-          ([value, label]) => `
-        <div class="tile">
-          <div class="value">${escapeHtml(value)}</div>
-          <div class="label">${escapeHtml(label)}</div>
-        </div>`
+          line =>
+            `<div class="scope-line${/^AI analysis (failed|incomplete)/i.test(line) ? ' scope-alert' : ''}">${escapeHtml(
+              line
+            )}</div>`
         )
         .join('')}
+      <div class="scope-line"><b>Image pages:</b> 1. the original frame as the AI read it; 2. the AI's box
+        (blue: passed the automated checks, amber: verify); 3. a heatmap centred on the CT density measured in
+        the box, or on the box - where the AI marked the finding, not an AI probability.</div>
+    </div>`;
+  const body = `
+    <div class="statusbar ${options.reportStatus === 'verified' ? 'is-verified' : ''}">
+      ${escapeHtml(STATUS_TEXT[options.reportStatus || 'draft'])} &nbsp;|&nbsp; ${escapeHtml(draftId)}
     </div>
-
-    <div class="facts${compact}${tight}">
+    <div class="summary-facts">
       ${facts
         .map(
-          ([key, value]) =>
-            `<div class="row"><div class="key">${escapeHtml(key)}</div><div class="val">${escapeHtml(
-              value
-            )}</div></div>`
+          ([key, value], index) =>
+            // Two facts a row; the clinical indication, the last, the whole width.
+            `<div class="key">${escapeHtml(key)}</div><div class="val${
+              index === facts.length - 1 ? ' wide' : ''
+            }">${escapeHtml(value)}</div>`
         )
         .join('')}
     </div>
-
+    <h2 class="compact">Findings</h2>
+    ${table}
+    ${impression ? `<h2 class="compact">Impression</h2><div class="impression">${impression}</div>` : ''}
+    ${scope}
   `;
   const tail = `
-    <div class="disclaimer${compact}${tight}">
-      This document is AI-generated decision support, not a diagnosis. Every measurement, marking and
-      impression requires radiologist verification before clinical use. Marked-box sizes are
-      measured from DICOM pixel spacing around the AI's box and are upper bounds; AI size estimates
-      are the model's wording. Findings an automated check could not support are flagged
-      "Verify" rather than removed.
-    </div>
-  `;
+    <div class="disclaimer summary-disclaimer">
+      AI-generated decision support, not a diagnosis. Every finding, marking and measurement requires
+      radiologist verification before clinical use; the radiologist remains the final decision-maker.
+      <div class="trace">Study UID ${escapeHtml(study.studyInstanceUid)}</div>
+    </div>`;
   return { body, tail };
 }
 
@@ -966,13 +852,6 @@ function severityTag(severity: string) {
   return `<span class="sevdot ${severityClass(value)}"></span><span class="sevword">${escapeHtml(
     value
   )}</span>`;
-}
-
-function occurrenceNote(finding: GroupedFinding) {
-  if (finding.occurrences < 2) {
-    return '';
-  }
-  return `<span class="occ">seen ${finding.occurrences}&times;</span>`;
 }
 
 // ai-analysis ends the description of a merged lesion with its other names.
@@ -997,81 +876,6 @@ function shortenAlsoReported(text: string, maxNames: number) {
   return `${text.slice(0, at)}${ALSO_REPORTED}${names.slice(0, maxNames).join(', ')} and ${
     names.length - maxNames
   } more.`;
-}
-
-/**
- * Status badge (CONFIRMED / PENDING VERIFICATION, with the short reasons) and
- * the finding's own description. The review's full reasons and HU numbers are
- * in the technical appendix (client requirement 2026-10-30; 1.6.51).
- */
-function renderDescription(description: string, reviewTier?: string, maxAlsoNames?: number) {
-  const plain = plainDescription(description);
-  const rest = maxAlsoNames ? shortenAlsoReported(plain, maxAlsoNames) : plain;
-  return `<div class="badge-line">${statusBadgeHtml({ description, reviewTier })}</div>${
-    rest ? `<div class="sub">${escapeHtml(rest)}</div>` : ''
-  }`;
-}
-
-/**
- * The one findings table. It replaces separate Priority, Measured, Narrative
- * and Image-level tables that listed the same rows up to three times.
- */
-function renderFindingsTableBody(rows: GroupedFinding[], part: number, partCount: number) {
-  const body = rows
-    .map(
-      finding => `
-      <tr>
-        <td>${severityTag(finding.severity)}</td>
-        <td class="id">${escapeHtml(finding.findingId || '—')}</td>
-        <td>
-          <b>${escapeHtml(finding.name)}</b> ${occurrenceNote(finding)}
-          ${renderDescription(finding.description, finding.reviewTier)}
-        </td>
-        <td class="${finding.tier === 'measured' ? 'ok' : 'sub'}">${escapeHtml(
-          TIER_LABELS[finding.tier]
-        )}</td>
-        <td><b>${escapeHtml(finding.tier === 'measured' ? finding.imageMeasurement.display : '—')}</b></td>
-        <td>${escapeHtml(finding.narrativeMeasurement.display)}${
-          finding.consistency === 'mismatch'
-            ? findingStatus(finding) === 'confirmed'
-              ? `<div class="sub">${escapeHtml(CONFIRMED_MISMATCH_LABEL)}</div>`
-              : `<div class="flag">${escapeHtml(CONSISTENCY_LABELS.mismatch)}</div>`
-            : ''
-        }</td>
-        <td>${escapeHtml(finding.locations.join('; ') || '—')}</td>
-      </tr>`
-    )
-    .join('');
-
-  return `
-    ${sectionHeading(`Findings${partCount > 1 ? ` (${part} of ${partCount})` : ''}`)}
-    ${
-      part === 1
-        ? `<p class="note" style="margin-top:0;margin-bottom:3.5mm">
-             Most severe first. CONFIRMED: the finding passed the automated image checks; PENDING
-             VERIFICATION: a check could not support it (short reason shown; full reasons in the
-             technical appendix). Every finding still needs radiologist verification.
-             "Marked on image" findings have a box on a source frame and an evidence page; the box is
-             measured from the DICOM pixel spacing, so it is an upper bound, not a traced measurement.
-             The AI size estimate is the model's own wording.
-           </p>`
-        : ''
-    }
-    <table class="grid">
-      <thead>
-        <tr>
-          <th style="width:9%">Severity</th>
-          <th style="width:13%">ID</th>
-          <th style="width:34%">Finding</th>
-          <th style="width:9%">Evidence</th>
-          <th style="width:10%">Marked box</th>
-          <th style="width:11%">AI size estimate</th>
-          <th style="width:14%">Location</th>
-        </tr>
-      </thead>
-      <tbody>${body}</tbody>
-    </table>
-  `;
 }
 
 /**
@@ -1195,75 +999,65 @@ function flowTables<T = GroupedFinding>(tables: TableSpec<T>[], budgetMm = SHEET
  */
 function renderEvidenceBody(
   findings: GroupedFinding[],
-  studyInstanceUid: string,
   imageNumber: number
 ): { body: string; tail: string } {
   const lead = findings[0];
   // One lesion seen on several slices: its largest box, drawn on another
   // frame, is the second image (ai-analysis 1.6.33 groups the slices).
   const view = findings.length === 1 && lead.largestView?.originalImage ? lead.largestView : null;
-  // Three panels drawn over the original frame (findingPanels.ts); results
-  // without the original or a box fall back to the analysis service's marking.
-  // Two rows of panels (the largest extent) at 40 mm filled the page to 297 mm.
-  const panelMm = view ? 36 : Math.max(46, 60 - Math.max(0, findings.length - 1) * 6);
+  const panelMm = view ? 40 : Math.max(52, 66 - Math.max(0, findings.length - 1) * 7);
+  // The heatmap is explained once, on the first page (1.6.59).
   const threePanels = renderFindingPanelsHtml(
     findings,
     lead.originalImage,
     { orientation: lead.orientation, sliceLabel: lead.sliceLabel, seriesLabel: lead.seriesLabel },
-    lead.name
+    lead.name,
+    { heatCaption: false }
   );
-  // The marked scan is the second panel; the composite (scan + findings panel)
-  // is only a fallback — its panel text is unreadable at this size and the
-  // same details are in the table above it.
+  // Results without the original frame (before ai-analysis 1.6.22): the
+  // analysis service's marking image.
   const marking = lead.annotatedImage || lead.heatmapImage;
-  const panels: { label: string; image: string; caption: string }[] = [
-    {
-      label: '1. Original diagnostic image',
-      image: lead.originalImage,
-      caption: 'Unmodified frame at the AI-detected location. No overlay applied.',
-    },
-  ];
-  if (marking) {
-    panels.push({
-      label: '2. CIAI AI marking',
-      image: marking,
-      caption:
-        'Locating box and glow drawn by the analysis service. The glow marks the box; it is not a model attention map.',
-    });
-  }
-
-  const renderPanel = (panel: typeof panels[number]) => `
-    <div class="panel">
-      <div class="panel-label">${panel.label}</div>
-      <div class="stage">${renderFrame(panel.image, `${lead.name} — ${panel.label}`)}</div>
-      <div class="caption">${panel.caption}</div>
-    </div>`;
-
-  const rows = findings
+  const fallback = `<div class="panel-row">${[
+    ['1. Original diagnostic image', lead.originalImage],
+    ...(marking ? [['2. CIAI AI marking', marking]] : []),
+  ]
     .map(
-      finding => `
-      <tr>
-        <td class="id">${escapeHtml(finding.findingId || '—')}</td>
-        <td><span class="sev ${severityClass(finding.severity)}">${escapeHtml(finding.severity)}</span>
-          <b>${escapeHtml(finding.name)}</b>
-          ${renderDescription(finding.description, finding.reviewTier, ALSO_REPORTED_ON_IMAGE_PAGE)}
-          ${renderMeasuredPlace(finding)}</td>
-        <td><b>${escapeHtml(finding.imageMeasurement.display)}</b></td>
-        <td>${escapeHtml(finding.narrativeMeasurement.display)}</td>
-        <td class="${
-          finding.consistency === 'match'
-            ? 'ok'
-            : finding.consistency === 'mismatch' && findingStatus(finding) !== 'confirmed'
-              ? 'flag'
-              : 'sub'
-        }">${escapeHtml(
-          finding.consistency === 'mismatch' && findingStatus(finding) === 'confirmed'
-            ? CONFIRMED_MISMATCH_LABEL
-            : CONSISTENCY_LABELS[finding.consistency]
-        )}</td>
-        <td>${escapeHtml(formatFindingScore(finding, finding.imageScore ?? finding.narrativeScore))}</td>
-      </tr>`
+      ([label, image]) => `
+      <div class="panel">
+        <div class="panel-label">${label}</div>
+        <div class="stage">${renderFrame(image, `${lead.name} — ${label}`)}</div>
+      </div>`
     )
+    .join('')}</div>`;
+
+  const heads = findings
+    .map(finding => {
+      const range = finding.imageRange && finding.imageRange[1] > finding.imageRange[0] ? finding.imageRange : null;
+      const extent = typeof finding.craniocaudalMm === 'number' ? `~${finding.craniocaudalMm} mm` : '';
+      const where = [
+        finding.location ? `<b>Location:</b> ${escapeHtml(finding.location)}` : '',
+        finding.sliceLabel ? `<b>${escapeHtml(finding.sliceLabel)}</b>` : '',
+        range ? `Range: images ${range[0]}&ndash;${range[1]}${extent ? `, ${extent}` : ''}` : extent,
+        finding.imageMeasurement.measurable ? `Box ${escapeHtml(finding.imageMeasurement.display)}` : '',
+      ].filter(Boolean);
+      const repeated =
+        Boolean(finding.positionText) &&
+        plainPosition(finding.location || '').includes(plainPosition(finding.positionText || ''));
+      const notes = [
+        shortenAlsoReported(plainDescription(finding.description), ALSO_REPORTED_ON_IMAGE_PAGE),
+        finding.positionText && !repeated ? `Position (measured): ${finding.positionText}.` : '',
+        finding.associated?.length ? `The AI also describes ${finding.associated.join(', ')}.` : '',
+      ].filter(Boolean);
+      return `
+      <div class="ev-head">
+        <div class="ev-title"><span class="id">${escapeHtml(finding.findingId || '')}</span>
+          <b>${escapeHtml(finding.name)}</b>
+          <span class="sev ${severityClass(finding.severity)}">${escapeHtml(finding.severity || 'low')}</span>
+          ${shortStatusHtml(finding)}</div>
+        ${where.length ? `<div class="ev-meta">${where.join(' &nbsp;|&nbsp; ')}</div>` : ''}
+        ${notes.length ? `<div class="ev-notes">${escapeHtml(notes.join(' '))}</div>` : ''}
+      </div>`;
+    })
     .join('');
 
   const largestPanels = view
@@ -1271,11 +1065,12 @@ function renderEvidenceBody(
         [{ ...lead, bbox: view.bbox, boxMm: view.boxMm, heatBox: view.heatBox, heatBasis: view.heatBasis, extraBoxes: null }],
         view.originalImage,
         { orientation: view.orientation, sliceLabel: view.sliceLabel, seriesLabel: view.seriesLabel },
-        `${lead.name} — largest extent`
+        `${lead.name} — largest extent`,
+        { heatCaption: false }
       )
     : '';
   const largestNote = view
-    ? `<div class="finding-meta"><b>Largest extent of this finding:</b> ${escapeHtml(
+    ? `<div class="ev-meta"><b>Largest extent of this finding:</b> ${escapeHtml(
         [view.sliceLabel, view.boxMm ? `${view.boxMm.map(value => +value.toFixed(1)).join(' × ')} mm` : '']
           .filter(Boolean)
           .join(', ')
@@ -1286,40 +1081,17 @@ function renderEvidenceBody(
       }</div>`
     : '';
 
-  // Each extra finding row takes ~14 mm, so the images shrink to keep the
-  // page to one sheet (2 findings on one image used to spill a blank page).
-  const imageMm = Math.max(55, 88 - Math.max(0, findings.length - 1) * 16);
-
   const body = `
-    <div class="evidence" style="--evidence-img:${imageMm}mm;--fp-img:${panelMm}mm">
+    <div class="evidence" style="--fp-img:${panelMm}mm">
     <h2 class="finding" id="ai-image-${imageNumber}">Image ${imageNumber} — ${escapeHtml(
-      findings.length === 1 ? lead.name : `${findings.length} findings`
+      findings.length === 1 ? lead.name : findings.map(finding => finding.name).join(' · ')
     )}</h2>
-    <div class="finding-meta">
-      <b>Series:</b> ${escapeHtml(lead.seriesLabel || 'Not stated')}
-      &nbsp;&nbsp;|&nbsp;&nbsp;<b>Location:</b> ${escapeHtml(lead.location || 'Not stated')}
-    </div>
-
-    <table class="grid evidence-findings">
-      <thead>
-        <tr>
-          <th style="width:13%">ID</th>
-          <th style="width:37%">Finding</th>
-          <th style="width:13%">Marked box</th>
-          <th style="width:13%">AI estimate</th>
-          <th style="width:16%">Estimate vs box</th>
-          <th style="width:8%">Score</th>
-        </tr>
-      </thead>
-      <tbody>${rows}</tbody>
-    </table>
-
-    ${threePanels || `<div class="panel-row">${panels.map(renderPanel).join('')}</div>`}
+    <div class="ev-series">Series: ${escapeHtml(lead.seriesLabel || 'Not stated')}</div>
+    ${heads}
+    ${threePanels || fallback}
     ${largestPanels ? `${largestNote}${largestPanels}` : ''}
     </div>
   `;
-  // One compact sign-off row (decision 2026-11-23); the frame and DICOM
-  // identifiers are in the technical appendix (plan B4).
   const tail = `
     <table class="verify signoff">
       <tbody>
@@ -1337,23 +1109,6 @@ function renderEvidenceBody(
 /** Where the focus lies (measured from the pixels) and the images it was reported on (1.6.51, plan B1 / B2). */
 /** The position words without their glosses ("near the surface (cortical / subcortical)"). */
 const plainPosition = (text: string) => text.replace(/\s*\([^)]*\)/g, '').trim().toLowerCase();
-
-function renderMeasuredPlace(finding: GroupedFinding) {
-  // A finding the study review placed by its measured position (1.6.52) has
-  // those words as its location: the line would only repeat them.
-  const repeated =
-    Boolean(finding.positionText) &&
-    plainPosition(finding.location || '').includes(plainPosition(finding.positionText || ''));
-  const parts = [
-    finding.positionText && !repeated ? `Position on the image (measured): ${finding.positionText}` : '',
-    finding.imageRange && finding.imageRange[1] > finding.imageRange[0]
-      ? `reported on images ${finding.imageRange[0]}-${finding.imageRange[1]}`
-      : '',
-  ].filter(Boolean);
-  const text = parts.join('; ');
-  return text ? `<div class="sub">${escapeHtml(text.charAt(0).toUpperCase() + text.slice(1))}</div>` : '';
-}
-
 
 /**
  * Findings the study review set aside (wrong sequence, one slice of one MRI
@@ -1414,46 +1169,6 @@ function lowRatedRows(payload: AiCompletePayload): SetAsideRow[] {
  * partial volume at the skull base, but one was a true extradural haematoma,
  * so they stay visible with their images.
  */
-function renderCandidatesBody(candidates: GroupedFinding[], firstImage: number, pageOf: Map<GroupedFinding, number>) {
-  const rows = candidates
-    .map(
-      finding => `
-      <tr>
-        <td><b>${escapeHtml(finding.findingId || '')}</b></td>
-        <td><b>${escapeHtml(finding.name)}</b><div class="note" style="margin:0">${escapeHtml(
-          plainDescription(finding.description)
-        )}</div></td>
-        <td>${
-          pageOf.has(finding)
-            ? `<a class="img-ref" href="#ai-image-${pageOf.get(finding)}">Image ${pageOf.get(finding)}</a>`
-            : 'Not marked'
-        }</td>
-      </tr>`
-    )
-    .join('');
-  return `
-    ${sectionHeading('Head CT screen: measured candidates (not findings)')}
-    <p class="note" style="margin-top:0;margin-bottom:3.5mm">
-      No head injury is recorded for this study. The head CT screen measured these from the CT numbers:
-      possible blood along the skull, air or scalp swelling. The screen is not validated - most such
-      measurements at the level of the skull base have been bone averaged with brain - so they are not
-      findings and are not in the Impression. Check each image${
-        firstImage ? ` (from Image ${firstImage})` : ''
-      }; if there was a head injury, record it (clinical history or "Treat as head injury") and regenerate the report.
-    </p>
-    <table class="grid">
-      <thead>
-        <tr><th style="width:14%">ID</th><th style="width:70%">Candidate (measured)</th><th style="width:16%">Image</th></tr>
-      </thead>
-      <tbody>${rows}</tbody>
-    </table>`;
-}
-
-type ImagePage = { number: number; finding: GroupedFinding };
-/** A row of the technical appendix: its cells (HTML) and printed height. */
-type AppendixRow = { cells: string[]; mm: number };
-
-const APPENDIX_LINE_MM = 3.2;
 const linesMm = (text: string, charsPerLine: number) =>
   Math.max(1, Math.ceil((text || '').length / charsPerLine)) * APPENDIX_LINE_MM;
 
@@ -1603,128 +1318,63 @@ export function buildCiaiReportHtml(options: ReportBuildOptions) {
     payload,
     study,
     logoUrl,
-    includeNarrative = true,
     includeSpecificationAppendix = false,
+    includeTechnicalAppendix = false,
     reportStatus = 'draft',
   } = options;
   const generatedAt = options.generatedAt || new Date();
   const draftId = buildDraftId(payload, study.studyInstanceUid);
   const header = sheetHeader(logoUrl, draftId, reportStatus);
 
-  const allFindings = payload.findings_summary || [];
-  const anomalies = getAnomalyFindings(allFindings);
-
-  // One row per distinct finding, sorted by what can actually be done with it.
-  // The analysis runs per frame, so the same lesion arrives once per slice it
-  // appears on; grouping is what stops a single calcification filling six rows.
-  // Low-severity findings are excluded from the report: they are two thirds of
-  // a study and none of them has ever carried a measurement recoverable from
-  // the image, so nothing verifiable is lost.
-  const allGrouped = getReportableFindings(groupEvidenceFindings(buildAllFindingRecords(payload)));
-  // Physiological calcifications: one Observations line in the narrative, no
-  // table row and no image page (decision 2026-11-23); the cover still counts them.
-  const grouped = allGrouped.filter(finding => !isPhysiological(finding));
+  // Physiological calcifications are never shown (radiologist 2026-11-29;
+  // ai-analysis 1.6.59 no longer sends them).
+  const grouped = getReportableFindings(groupEvidenceFindings(buildAllFindingRecords(payload))).filter(
+    finding => !isPhysiological(finding)
+  );
   const measured = getTier(grouped, 'measured');
-  const reported = getTier(grouped, 'reported');
-  const excludedCount = allFindings.length - anomalies.length;
-  const lowSeverityCount = anomalies.filter(finding => !isReportableFinding(finding)).length;
 
   const sheets: string[] = [];
   const addSheet = (body: string, sectionLabel: string, tail = '') => {
     sheets.push(makeSheet(body, sectionLabel, header, tail));
   };
 
-  // One image page per image of one series: the windows and the head CT
-  // screen share frame keys (frameImageKey).
+  // One image page per marked frame: findings on one image share it.
   const imageKey = (finding: GroupedFinding) =>
     (finding.frameKey && frameImageKey(finding)) || finding.findingId || finding.name;
-  // Head CT screen candidates (ai-analysis 1.6.43): a list and image pages of
-  // their own, numbered after the findings' images.
-  const candidates = groupEvidenceFindings(
-    buildEvidenceFindings(
-      {
-        ...payload,
-        // Head CT screen candidates are shown only after a recorded head injury
-        // (1.6.50, radiologist 2026-11-23); older results listed them anyway.
-        findings_summary: payload.study_info?.head_injury === true ? payload.candidates_summary || [] : [],
-      },
-      { requireEvidence: false }
-    )
-  );
-  const findingImageCount = new Set(measured.map(imageKey)).size;
-  const candidateImageCount = new Set(getTier(candidates, 'measured').map(imageKey)).size;
-
-  // Cover carries its own brand band instead of the running header.
-  const cover = renderCoverBody(options, draftId, {
-    anomalies,
-    grouped: allGrouped,
-    measured,
-    reported,
-    excludedCount,
-    lowSeverityCount,
-    setAsideCount: setAsideRows(payload).length,
-    lowPendingCount: lowRatedRows(payload).filter(row => row.status === LOW_PENDING_STATUS).length,
-    candidateCount: candidates.length,
-    candidateImages: Array.from({ length: candidateImageCount }, (_, index) => findingImageCount + 1 + index),
-  });
-  sheets.push(makeSheet(cover.body, draftId, '', cover.tail, ' sheet-cover'));
-
-  const tables: TableSpec[] = [
-    {
-      rows: grouped,
-      descriptionColumnChars: 58,
-      label: 'Findings',
-      render: renderFindingsTableBody,
-    },
-  ];
-
-  const { sheets: tableSheets, lastSheetUsedMm } = flowTables(tables);
-
-  // Nothing marked: a note under the findings table when it fits there. Never
-  // a page of its own (1.6.52: Gagan Babu's PDF had an empty Evidence page);
-  // the cover already says no finding was marked.
-  if (!measured.length && tableSheets.length && lastSheetUsedMm + 30 <= SHEET_BODY_BUDGET_MM) {
-    tableSheets[tableSheets.length - 1].push({
-      body: `${sectionHeading('Evidence')}
-       <p class="note">No finding in this study was marked on an image, so there is no evidence
-       section to verify.</p>`,
-      label: 'Evidence',
-    });
-  }
-
-  tableSheets.forEach(blocks => {
-    addSheet(
-      blocks.map(block => `<div class="block">${block.body}</div>`).join(''),
-      blocks.map(block => block.label).join(' · ')
-    );
-  });
-
-  // One evidence page per image, in order of each image's most severe finding.
-  const imagePages: ImagePage[] = [];
   const byFrame = new Map<string, GroupedFinding[]>();
   measured.forEach(finding => {
     const key = imageKey(finding);
     byFrame.set(key, [...(byFrame.get(key) || []), finding]);
   });
-  // The narrative's Findings and Impression point at these pages ("Image N")
-  // and show each finding's marked frame (2026-11-03: the images sat on their
-  // own pages with nothing in the text leading to them).
+  const imageOf = new Map<GroupedFinding, number>();
   const imageLinks: NarrativeImage[] = [];
+  const imagePages: ImagePage[] = [];
   Array.from(byFrame.values()).forEach((findings, index) => {
-    findings.forEach(finding =>
-      imageLinks.push({
-        name: finding.name,
-        number: index + 1,
-        thumb: renderMarkingThumbHtml(
-          finding,
-          finding.originalImage,
-          { orientation: finding.orientation, sliceLabel: finding.sliceLabel },
-          finding.name
-        ),
-      })
-    );
+    findings.forEach(finding => {
+      imageOf.set(finding, index + 1);
+      imageLinks.push({ name: finding.name, number: index + 1, thumb: '' });
+    });
     imagePages.push({ number: index + 1, finding: findings[0] });
-    const page = renderEvidenceBody(findings, study.studyInstanceUid, index + 1);
+  });
+
+  // Page 1 (1.6.59): the summary, with the narrative's Impression and Technique;
+  // the rest of the narrative (checklist, Findings blocks, Recommendations) is
+  // not printed - the Word report and the report editor keep it.
+  const sections = payload.report?.report_text ? splitReportSections(payload.report.report_text) : [];
+  const summary = renderSummaryPage(
+    options,
+    draftId,
+    grouped,
+    imageOf,
+    impressionHtml(sections, imageLinks),
+    techniqueText(sections)
+  );
+  sheets.push(
+    makeSheet(summary.body, 'Summary', sheetHeader(logoUrl, draftId, reportStatus, false), summary.tail, ' sheet-summary')
+  );
+
+  Array.from(byFrame.values()).forEach((findings, index) => {
+    const page = renderEvidenceBody(findings, index + 1);
     addSheet(
       page.body,
       `Image ${index + 1} · ${findings.map(finding => finding.findingId || finding.name).join(', ')}`,
@@ -1732,72 +1382,16 @@ export function buildCiaiReportHtml(options: ReportBuildOptions) {
     );
   });
 
-  if (candidates.length) {
-    const candidateFrames = new Map<string, GroupedFinding[]>();
-    getTier(candidates, 'measured').forEach(finding => {
-      const key = imageKey(finding);
-      candidateFrames.set(key, [...(candidateFrames.get(key) || []), finding]);
-    });
-    const firstImage = byFrame.size + 1;
-    const pageOf = new Map<GroupedFinding, number>();
-    Array.from(candidateFrames.values()).forEach((findings, index) =>
-      findings.forEach(finding => pageOf.set(finding, firstImage + index))
-    );
-    addSheet(
-      renderCandidatesBody(candidates, candidateFrames.size ? firstImage : 0, pageOf),
-      'Head CT screen candidates'
-    );
-    Array.from(candidateFrames.values()).forEach((findings, index) => {
-      imagePages.push({ number: firstImage + index, finding: findings[0] });
-      const page = renderEvidenceBody(findings, study.studyInstanceUid, firstImage + index);
-      addSheet(
-        page.body,
-        `Image ${firstImage + index} · candidate ${findings.map(finding => finding.findingId || finding.name).join(', ')}`,
-        page.tail
-      );
-    });
-  }
-
-  if (includeNarrative && payload.report?.report_text) {
-    // One flowing sheet: a page per section printed one-sentence sections such
-    // as Technique on a page of their own. The untitled lead section is the
-    // patient/study table the narrative model prepends, which the cover already
-    // shows, so it is left out.
-    const narrative = splitReportSections(stripLowPriorityFindings(payload.report.report_text))
-      .filter(
-        section => !REPLACED_NARRATIVE_SECTIONS.some(pattern => pattern.test(section.title || ''))
-      )
-      .filter(section => section.title || !/^#\s+radiology report\b/i.test(section.body))
-      .map(section => ({
-        ...section,
-        // The narrative ends with an AI-assistance disclaimer that every sheet's
-        // footer and the cover already carry; on its own it spilled onto a page.
-        body: section.body.replace(/\n[*_]*This report was generated with AI assistance[\s\S]*$/i, '\n'),
-      }))
-      .map(
-        section => `
-          <div class="narrative">
-            ${section.title ? sectionHeading(section.title) : ''}
-            ${withImageLinks(
-              renderSafeReportMarkdown(markImageReferences(section.title || '', section.body, imageLinks)),
-              imageLinks
-            )}
-          </div>`
-      );
-    if (narrative.length) {
-      sheets.push(makeFlowingSheet(narrative, 'Narrative report', header));
+  // The technical appendix (set-aside reports, reasons, the AI's own words,
+  // image identifiers) is not part of the clinical PDF (1.6.59); the data stays
+  // in the stored result and can be printed for audit or support.
+  if (includeTechnicalAppendix) {
+    const appendix = technicalAppendix(payload, grouped, imagePages, study.studyInstanceUid);
+    if (appendix.length) {
+      flowTables<AppendixRow>(appendix).sheets.forEach(blocks => {
+        addSheet(blocks.map(block => `<div class="block">${block.body}</div>`).join(''), 'Technical appendix');
+      });
     }
-  }
-
-  // One compact technical appendix (1.6.51, plan B4): why findings are
-  // pending, the AI reports not in the report, the AI's own wording, and the
-  // image identifiers - before, separate sheets of full sentences and
-  // identifiers on every image page.
-  const appendix = technicalAppendix(payload, grouped, imagePages, study.studyInstanceUid);
-  if (appendix.length) {
-    flowTables<AppendixRow>(appendix).sheets.forEach(blocks => {
-      addSheet(blocks.map(block => `<div class="block">${block.body}</div>`).join(''), 'Technical appendix');
-    });
   }
 
   if (includeSpecificationAppendix) {
@@ -1811,7 +1405,7 @@ export function buildCiaiReportHtml(options: ReportBuildOptions) {
     <title>CIAI AI Analysis Report — ${escapeHtml(
       payload.patient_info?.patient_name || study.patientName || study.studyInstanceUid
     )}</title>
-    <style>${REPORT_CSS}${FINDING_PANEL_CSS}</style>
+    <style>${REPORT_CSS}${FINDING_PANEL_CSS}${SUMMARY_CSS}</style>
   </head>
   <body>
     ${sheets.join('')}

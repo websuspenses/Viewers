@@ -193,6 +193,8 @@ function mapParams(params, options = {}) {
     AccessionNumber: withWildcard(params.accessionNumber),
     StudyDescription: withWildcard(params.studyDescription),
     ModalitiesInStudy: params.modalitiesInStudy,
+    // Worklist status filter (CIAI plugin /allstudies, not DICOM): comma-separated keys.
+    status: params.status,
     // Other
     limit: params.limit || params.resultsPerPage || 25,
     offset: params.offset || 0,

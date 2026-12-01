@@ -278,6 +278,8 @@ function _getQueryFilterValues(query, queryLimit) {
     studyDescription: query.get('description'),
     modalitiesInStudy: query.get('modalities') && query.get('modalities').split(','),
     accessionNumber: query.get('accession'),
+    // Worklist status filter keys, comma-separated; the PACS applies it (1.6.61).
+    status: query.get('status'),
     //
     startDate: query.get('startDate'),
     endDate: query.get('endDate'),

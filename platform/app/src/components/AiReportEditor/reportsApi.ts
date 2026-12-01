@@ -212,6 +212,28 @@ export async function writeLegacyReport(pacsBaseUrl: string, authHeaders: string
   sessionStorage.setItem('isReportGenerated', 'true');
 }
 
+/**
+ * Marks the study "Report in progress" when a radiologist saves a draft, so the
+ * worklist shows it and its status filter finds it (1.6.61). The PACS keeps a
+ * submitted report's "Report Generated" (plugin update_status). Never throws:
+ * the draft is saved in teleapp whether or not this succeeds.
+ */
+export async function markReportInProgress(pacsBaseUrl: string, authHeaders: string, studyUid: string) {
+  const base = pacsBaseUrl.replace(/\/?$/, '/');
+  try {
+    const response = await fetch(`${base}studies/${encode(studyUid)}/update_status`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: authHeaders },
+      body: JSON.stringify({ status: 'Report in progress' }),
+    });
+    if (!response.ok) {
+      console.warn(`Report in progress status not set (HTTP ${response.status})`);
+    }
+  } catch (error) {
+    console.warn('Report in progress status not set', error);
+  }
+}
+
 /** Report workflow events kept for the audit trail (teleapp POST /audit/events). */
 export type ReportEventType = 'report_viewed' | 'report_printed' | 'report_downloaded_pdf' | 'report_downloaded_docx';
 

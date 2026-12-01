@@ -54,6 +54,12 @@ export type AiLiveState = {
   reportReady?: boolean;
   triggered?: boolean;
   error?: string;
+  /**
+   * A re-analysis was started from this viewer (1.6.61): until a new report is
+   * ready the study follows its analysis, whatever the row's "report generated"
+   * flag (fetched before the re-analysis) still says.
+   */
+  reanalysis?: boolean;
 };
 
 export type AiStudyState = {
@@ -178,6 +184,18 @@ export function deriveAiState(flags: AiStudyFlags, live: AiLiveState = {}): AiSt
 
   if (live.reportReady) {
     return state('ready');
+  }
+  // Re-analysis (1.6.61): analysing until the new analysis is done, then
+  // "analyzed" (the worklist then starts the new report); a report started
+  // after it is followed below like any other.
+  if (live.reanalysis && !live.triggered && !live.error) {
+    if (analysisStatus === 'done') {
+      return state('analyzed');
+    }
+    if (analysisStatus === 'failed') {
+      return state('analysisFailed', analysis?.message || 'Image analysis failed.');
+    }
+    return state('analyzing');
   }
   // A run started from this viewer (Regenerate) is queued, running or failed
   // until polling sees it finish: the study's "report generated" flag and the
@@ -348,6 +366,56 @@ export async function triggerReportGeneration(
     // Some deployments expose the trigger as GET only.
     if ((error as { status?: number }).status === 405) {
       return pacsRequest(url, options.authHeaders, { signal: options.signal });
+    }
+    throw error;
+  }
+}
+
+/**
+ * Why a study cannot be re-analysed now, "" when it can (1.6.61): not while the
+ * AI is working on it, and not once a radiologist accepted the AI draft (as
+ * Regenerate).
+ */
+export function reanalysisBlockedReason(state: AiStudyState, reviewDecision?: string | null) {
+  if (ACTIVE_STAGES.includes(state.stage)) {
+    return 'The AI is working on this study';
+  }
+  if (reviewDecision === 'accepted') {
+    return 'A radiologist accepted the AI draft';
+  }
+  return '';
+}
+
+/** The question asked before a re-analysis. */
+export function reanalysisConfirmText(state: AiStudyState) {
+  const total = Number(state.analysis?.total) || 0;
+  const images = total ? `All ${total} images` : 'All images';
+  return (
+    `Re-analyze this study with the AI?\n\n${images} will be read again (this takes several minutes), and a ` +
+    'new AI report is generated when the analysis finishes. The current AI draft is replaced and the AI ' +
+    'findings may change.\n\nTo rewrite the report from the same analysis instead, use Regenerate in the AI report.'
+  );
+}
+
+/**
+ * Starts a re-analysis of every image of the study (1.6.61, plugin
+ * POST .../medgemma-analyze {"fresh": true}); answers the number of images.
+ * A study the AI is already working on is refused (HTTP 409).
+ */
+export async function triggerReanalysis(options: RequestOptions): Promise<number> {
+  const url = studyUrl(options.baseUrl, options.studyInstanceUid, 'medgemma-analyze');
+  try {
+    const response = await pacsRequest(url, options.authHeaders, {
+      method: 'POST',
+      signal: options.signal,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fresh: true }),
+    });
+    const body = parseJsonLenient<{ fresh_instances?: number }>(await response.text());
+    return Number(body?.fresh_instances) || 0;
+  } catch (error) {
+    if ((error as { status?: number }).status === 409) {
+      throw new Error('the AI is already analysing this study or writing its report; try again when it has finished');
     }
     throw error;
   }

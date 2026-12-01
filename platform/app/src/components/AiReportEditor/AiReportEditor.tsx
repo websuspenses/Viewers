@@ -53,6 +53,7 @@ import {
   saveReportVersion,
   sendReportEvent,
   writeLegacyReport,
+  markReportInProgress,
 } from './reportsApi';
 import {
   ReportLogo,
@@ -432,6 +433,8 @@ export default function AiReportEditor() {
       if (mode === 'save') {
         const edit = saved.edit_status === 'edited' ? ` · ${Number(saved.edit_percent)}% changed from the AI draft` : '';
         setToast({ severity: 'success', text: `Saved as version ${saved.version}${edit}` });
+        // The worklist's "Report in progress" (Submit sets "Report Generated").
+        markReportInProgress(pacsBase, authHeaders, studyUid);
       }
       ok = true;
     } else if (result.kind === 'unchanged') {
