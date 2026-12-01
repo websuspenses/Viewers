@@ -93,6 +93,10 @@ type NarrativeImage = { name: string; number: number; thumb: string };
 
 // The first page and the image-page headers (1.6.59).
 const SUMMARY_CSS = `
+  .sheet-summary .hero.summary-hero { padding: 3.5mm 10mm; margin-bottom: 3mm; }
+  .sheet-summary .hero.summary-hero h1 { font-size: 17pt; }
+  .sheet-summary .hero.summary-hero .pipeline { margin-top: 2mm; padding-top: 2mm; font-size: 8pt; }
+  .summary-alert { border: 1px solid #f3b9b4; background: #fdecea; color: #b3261e; font-weight: bold; font-size: 7.5pt; padding: 1.5mm 3mm; margin: 0 0 2.5mm; line-height: 1.4; }
   .sheet-summary .statusbar { margin: 0 0 3mm; }
   .summary-facts { display: grid; grid-template-columns: 27mm 1fr 27mm 1fr; font-size: 8pt; border: 1px solid var(--line); border-bottom: 0; margin-bottom: 2.5mm; }
   .summary-facts .key { background: var(--panel); color: var(--muted); font-weight: bold; font-size: 6.5pt; letter-spacing: 0.04em; text-transform: uppercase; padding: 1mm 2mm; border-bottom: 1px solid var(--line); }
@@ -105,10 +109,6 @@ const SUMMARY_CSS = `
   .impression ol, .impression ul { margin: 0 0 1mm; padding-left: 5mm; }
   .impression li { margin-bottom: 0.8mm; }
   .impression p { margin: 0 0 1mm; }
-  .scope { border: 1px solid var(--line); background: var(--panel); padding: 1.8mm 3mm; margin-top: 2.5mm; font-size: 6.5pt; color: #3d4c5a; line-height: 1.4; break-inside: avoid; page-break-inside: avoid; }
-  .scope-title { font-weight: bold; color: var(--navy); font-size: 7pt; letter-spacing: 0.05em; text-transform: uppercase; margin-bottom: 1mm; }
-  .scope-line { margin-bottom: 0.6mm; }
-  .scope-alert { color: #b3261e; font-weight: bold; }
   .summary-disclaimer { margin-top: 2mm; padding: 1.5mm 3mm; font-size: 6.5pt; line-height: 1.35; }
   .ev-series { font-size: 8pt; color: var(--muted); margin: -1mm 0 2mm; }
   .ev-head { border-left: 1mm solid var(--line-strong); padding: 0.8mm 0 0.8mm 3mm; margin-bottom: 2.5mm; break-inside: avoid; page-break-inside: avoid; }
@@ -713,15 +713,6 @@ function clinicalIndication(payload: AiCompletePayload, study: ReportBuildOption
   return `${parts.map(part => part.replace(/\.\s*$/, '')).join('. ')}.`;
 }
 
-/** The narrative's Technique without the list of series not read (1.6.59: one or two lines). */
-function techniqueText(sections: { title?: string; body: string }[]) {
-  const section = sections.find(item => /^technique/i.test(item.title || ''));
-  return (section?.body || '')
-    .replace(/\s+/g, ' ')
-    .replace(/\s*Not read by the AI:.*$/i, '')
-    .trim();
-}
-
 /** The narrative's Impression, with each finding linked to its image page. */
 function impressionHtml(sections: { title?: string; body: string }[], images: NarrativeImage[]) {
   const section = sections.find(item => /^impression/i.test(item.title || ''));
@@ -744,8 +735,7 @@ function renderSummaryPage(
   draftId: string,
   rows: GroupedFinding[],
   imageOf: Map<GroupedFinding, number>,
-  impression: string,
-  technique: string
+  impression: string
 ): { body: string; tail: string } {
   const { payload, study } = options;
   const patient = payload.patient_info || {};
@@ -800,27 +790,19 @@ function renderSummaryPage(
         <tbody>${tableRows}</tbody>
       </table>`
     : '<p class="note summary-none">No AI finding passed the automated checks.</p>';
-  const limitations = (payload.limitations || []).filter(Boolean);
-  const scope = `
-    <div class="scope">
-      <div class="scope-title">Technique &amp; AI scope</div>
-      ${technique ? `<div class="scope-line"><b>Technique:</b> ${escapeHtml(technique)}</div>` : ''}
-      ${limitations
-        .map(
-          line =>
-            `<div class="scope-line${/^AI analysis (failed|incomplete)/i.test(line) ? ' scope-alert' : ''}">${escapeHtml(
-              line
-            )}</div>`
-        )
-        .join('')}
-      <div class="scope-line"><b>Image pages:</b> 1. the original frame as the AI read it; 2. the AI's box
-        (blue: passed the automated checks, amber: verify); 3. a heatmap centred on the CT density measured in
-        the box, or on the box - where the AI marked the finding, not an AI probability.</div>
-    </div>`;
+  // No "Technique & AI scope" box (2026-12-02); an analysis that failed or is
+  // incomplete (images not read, a failed marking or window reading) is still
+  // said on page 1: the findings and their absence cover only what was read.
+  const alerts = (payload.limitations || []).filter(line => /^AI analysis (failed|incomplete)/i.test(line || ''));
   const body = `
+    <div class="hero summary-hero">
+      <h1>CIAI TELERADIOLOGY AI PART</h1>
+      <div class="pipeline">ORIGINAL DICOM &nbsp;|&nbsp; AI MARKING &amp; MEASUREMENTS &nbsp;|&nbsp; AI HEATMAP</div>
+    </div>
     <div class="statusbar ${options.reportStatus === 'verified' ? 'is-verified' : ''}">
       ${escapeHtml(STATUS_TEXT[options.reportStatus || 'draft'])} &nbsp;|&nbsp; ${escapeHtml(draftId)}
     </div>
+    ${alerts.map(line => `<div class="summary-alert">${escapeHtml(line)}</div>`).join('')}
     <div class="summary-facts">
       ${facts
         .map(
@@ -835,7 +817,6 @@ function renderSummaryPage(
     <h2 class="compact">Findings</h2>
     ${table}
     ${impression ? `<h2 class="compact">Impression</h2><div class="impression">${impression}</div>` : ''}
-    ${scope}
   `;
   const tail = `
     <div class="disclaimer summary-disclaimer">
@@ -1357,7 +1338,8 @@ export function buildCiaiReportHtml(options: ReportBuildOptions) {
     imagePages.push({ number: index + 1, finding: findings[0] });
   });
 
-  // Page 1 (1.6.59): the summary, with the narrative's Impression and Technique;
+  // Page 1 (1.6.59): the summary, with the narrative's Impression (2026-12-02:
+  // no Technique & AI scope box, the CIAI banner back on top);
   // the rest of the narrative (checklist, Findings blocks, Recommendations) is
   // not printed - the Word report and the report editor keep it.
   const sections = payload.report?.report_text ? splitReportSections(payload.report.report_text) : [];
@@ -1366,8 +1348,7 @@ export function buildCiaiReportHtml(options: ReportBuildOptions) {
     draftId,
     grouped,
     imageOf,
-    impressionHtml(sections, imageLinks),
-    techniqueText(sections)
+    impressionHtml(sections, imageLinks)
   );
   sheets.push(
     makeSheet(summary.body, 'Summary', sheetHeader(logoUrl, draftId, reportStatus, false), summary.tail, ' sheet-summary')

@@ -57,6 +57,7 @@ import {
 } from './reportsApi';
 import {
   ReportLogo,
+  type ReportSigner,
   buildReportDocx,
   downloadBlob,
   formatStudyDate,
@@ -543,10 +544,23 @@ export default function AiReportEditor() {
   // Accepted: the radiologist accepted the AI report, or the report was
   // submitted. Otherwise the file name and the document say DRAFT.
   const accepted = review?.decision === 'accepted' || locked;
-  const exportLabel = () => {
-    const latest = reports?.versions?.[0];
-    const state = accepted ? (locked ? 'Final' : 'Accepted') : 'Draft';
-    return dirty || !latest ? `${state} · unsaved changes` : `${state} · ${versionLabel(latest)}`;
+
+  // The radiologist a signed report is printed for (2026-12-02): the author of
+  // the latest saved radiologist version and its time, else the user signed in.
+  const signer = (): ReportSigner | null => {
+    if (!accepted) {
+      return null;
+    }
+    const latest = reports?.versions?.find(version => version.kind === 'radiologist');
+    let name = latest?.created_by_name || '';
+    if (!name) {
+      try {
+        name = JSON.parse(sessionStorage.getItem('userInfoData') || '{}')?.user_name || '';
+      } catch {
+        name = '';
+      }
+    }
+    return { name, at: latest && !dirty ? new Date(latest.created_at) : new Date() };
   };
 
   /** Print, or PDF through the print dialog ("Save as PDF" proposes the file name). */
@@ -557,10 +571,10 @@ export default function AiReportEditor() {
         header,
         bodyHtml: contentRef.current,
         isDraft: !accepted,
-        versionLabel: exportLabel(),
         lab: labName(header),
         logoUrl: logo?.dataUrl || '',
         fileTitle: fileName.replace(/\.pdf$/, ''),
+        signer: signer(),
       })
     );
     if (!ok) {
@@ -584,8 +598,8 @@ export default function AiReportEditor() {
         isDraft: !accepted,
         lab: labName(header),
         logo,
-        generatedAt: new Date(),
-        versionLabel: exportLabel(),
+        generatedAt: signer()?.at || new Date(),
+        signer: signer(),
       });
       downloadBlob(blob, fileName);
     } catch {

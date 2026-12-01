@@ -148,15 +148,115 @@ export async function loadReportLogo(urls = ['/logo.jpg', '/ohif-whitebg-logo.sv
   return null;
 }
 
+/**
+ * The patient's name without the "22Y/F" the labs append to it, and age and
+ * sex: from the DICOM tags, else from that suffix (2026-12-02: the printed
+ * report read "M.RONIKA 22Y/F" as the name and only "F" as Age / Sex).
+ */
+export function nameAgeSex(header: StudyHeader | null) {
+  const full = (header?.patientName || '').replace(/\s+/g, ' ').trim();
+  const suffix = AGE_SEX_AT_END.exec(full);
+  const name = suffix ? full.slice(0, suffix.index).trim() : full;
+  const parsed = suffix ? /^(\d+)\s*([A-Z]+)\s*[/_\s]\s*([MFO])$/i.exec(suffix[0].trim()) : null;
+  const unit = (parsed?.[2] || '').toUpperCase();
+  const ageFromName = parsed ? `${parsed[1]}${unit.startsWith('MONTH') || unit === 'M' ? 'M' : unit[0] || 'Y'}` : '';
+  const age = formatAge(header?.patientAge) || ageFromName;
+  const sex = ((header?.patientSex || '').trim() || parsed?.[3] || '').toUpperCase().slice(0, 1);
+  return { name: name || full, age, sex };
+}
+
 /** Rows of the patient table, two label/value pairs per row (as on the radiologists' reports). */
+// "22Y" stays; "18M" (months) would read as a sex next to "M": "18 months".
+const AGE_UNITS: Record<string, string> = { M: 'months', W: 'weeks', D: 'days' };
+function ageLabel(age: string) {
+  const match = /^(\d+)([YMWD])$/.exec(age);
+  if (!match || match[2] === 'Y') {
+    return age;
+  }
+  const unit = AGE_UNITS[match[2]];
+  return `${match[1]} ${match[1] === '1' ? unit.slice(0, -1) : unit}`;
+}
+
 export function patientRows(header: StudyHeader | null, generatedAt: Date): [string, string, string, string][] {
-  const ageSex = [formatAge(header?.patientAge), (header?.patientSex || '').toUpperCase()].filter(Boolean).join(' / ');
+  const { name, age, sex } = nameAgeSex(header);
+  const ageSex = [ageLabel(age), sex].filter(Boolean).join(' / ');
   return [
-    ['Patient Name', header?.patientName || '', 'Patient ID', header?.patientId || ''],
+    ['Patient Name', name, 'Patient ID', header?.patientId || ''],
     ['Age / Sex', ageSex, 'Study Date', formatStudyDate(header?.studyDate)],
     ['Referred By', header?.referringPhysician || '', 'Accession', header?.accession || ''],
     ['Study', header?.description || '', 'Report Date', formatTimestamp(generatedAt)],
   ];
+}
+
+// ---- clinical cleanup for print and Word (2026-12-02) -------------------------
+
+/** The one line a draft ends with. */
+export const DRAFT_DISCLAIMER =
+  'AI-assisted draft for radiologist review only; requires verification and signature before clinical use.';
+
+/** The radiologist a signed report is printed for. */
+export type ReportSigner = { name: string; at: Date | null };
+
+// What an AI draft written before the clinical draft (ai-analysis 1.6.62)
+// carried for the AI record and not for a clinical report: AI confidence, the
+// review's status reasons, reports set aside, the AI limitations section.
+const AI_ITEM =
+  /^\s*(?:AI Confidence\s*:|Status\s*:\s*pending radiologist verification|Reported by the AI as\s*:|Side\s*:\s*the AI's text)/i;
+const SET_ASIDE_ITEM = /other AI reports? (were|was) set aside|AI reports? (were|was) set aside by the automated checks/i;
+const SET_ASIDE_NOTE = /\s*\(\d+ (?:head CT screen measurements?|AI fracture reports?) set aside by the automated checks\)/gi;
+// Draft cues, taken out of a signed report.
+const VERIFY_CUE = /\s+[—–-]\s*verify(?:\s+first)?\b\.?/gi;
+const STATUS_TAG = /\[(?:VERIFY FIRST|PENDING VERIFICATION|VERIFY|LOW SEVERITY|LOW PRIORITY|MODERATE|HIGH PRIORITY|URGENT)\]\s*/g;
+
+/**
+ * The report body as printed: AI-record artifacts of older drafts removed;
+ * signed, also the draft cues ("— verify", "[VERIFY FIRST]"). What the
+ * radiologist wrote is left as it is.
+ */
+export function cleanReportHtml(html: string, signed: boolean) {
+  if (typeof DOMParser === 'undefined') {
+    return html;
+  }
+  const doc = new DOMParser().parseFromString(`<!doctype html><html><body>${html || ''}</body></html>`, 'text/html');
+  const body = doc.body;
+  // The AI limitations section, up to the next section heading.
+  body.querySelectorAll('h1, h2, h3').forEach(heading => {
+    if (!/^\s*AI limitations\s*$/i.test(heading.textContent || '')) {
+      return;
+    }
+    let node = heading.nextSibling;
+    while (node && !(node.nodeType === 1 && /^H[1-3]$/.test((node as Element).tagName))) {
+      const next = node.nextSibling;
+      node.parentNode?.removeChild(node);
+      node = next;
+    }
+    heading.remove();
+  });
+  body.querySelectorAll('li, p').forEach(item => {
+    const text = item.textContent || '';
+    if ((item.tagName === 'LI' && AI_ITEM.test(text)) || SET_ASIDE_ITEM.test(text)) {
+      item.remove();
+    }
+  });
+  const walker = doc.createTreeWalker(body, 4 /* NodeFilter.SHOW_TEXT */);
+  const texts: Text[] = [];
+  while (walker.nextNode()) {
+    texts.push(walker.currentNode as Text);
+  }
+  texts.forEach(node => {
+    let value = (node.nodeValue || '').replace(SET_ASIDE_NOTE, '');
+    if (signed) {
+      value = value.replace(VERIFY_CUE, '').replace(STATUS_TAG, '');
+    }
+    node.nodeValue = value;
+  });
+  // A list left empty by the removals goes too.
+  body.querySelectorAll('ul, ol').forEach(list => {
+    if (!list.querySelector('li')) {
+      list.remove();
+    }
+  });
+  return body.innerHTML;
 }
 
 // ---- zip (stored, no compression) ---------------------------------------------
@@ -445,23 +545,18 @@ export type ReportDocumentOptions = {
   lab: string;
   logo: ReportLogo | null;
   generatedAt: Date;
-  versionLabel: string;
+  /** Signed reports: the reporting radiologist for the signature block. */
+  signer?: ReportSigner | null;
 };
 
 /** The report as a Word document (.docx): A4, Calibri, header, patient table, report, footer note. */
 export function buildReportDocx(options: ReportDocumentOptions): Blob {
-  const { header, bodyHtml, isDraft, lab, logo, generatedAt, versionLabel } = options;
+  const { header, bodyHtml, isDraft, lab, logo, generatedAt, signer } = options;
   const encoder = new TextEncoder();
 
   // Header: logo | lab name, report timestamp, study date.
   const headRight = [
     paragraph(run(lab || 'Radiology report', { bold: true, size: 30, color: '0A7C6C' }), { align: 'right', spacingAfter: 0 }),
-    paragraph(run(`Generated: ${formatTimestamp(generatedAt)}`, { size: 18, color: '4B5B63' }), { align: 'right', spacingAfter: 0 }),
-    paragraph(run(`Study date: ${formatStudyDate(header?.studyDate) || 'Not recorded'}`, { size: 18, color: '4B5B63' }), {
-      align: 'right',
-      spacingAfter: 0,
-    }),
-    versionLabel ? paragraph(run(versionLabel, { size: 18, color: '4B5B63' }), { align: 'right', spacingAfter: 0 }) : '',
   ].join('');
   const headTable = `<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/><w:tblBorders><w:bottom w:val="single" w:sz="12" w:space="0" w:color="0A7C6C"/></w:tblBorders></w:tblPr><w:tblGrid><w:gridCol w:w="4800"/><w:gridCol w:w="5292"/></w:tblGrid><w:tr>${cellXml(
     paragraph(logo ? logoDrawing(logo) : '', { spacingAfter: 60 }),
@@ -482,23 +577,31 @@ export function buildReportDocx(options: ReportDocumentOptions): Blob {
     )
     .join('')}</w:tbl>`;
 
-  const doc = new DOMParser().parseFromString(`<!doctype html><html><body>${bodyHtml || ''}</body></html>`, 'text/html');
+  const doc = new DOMParser().parseFromString(
+    `<!doctype html><html><body>${cleanReportHtml(bodyHtml, !isDraft)}</body></html>`,
+    'text/html'
+  );
+  const signedAt = signer?.at || generatedAt;
+  const signature = isDraft
+    ? ''
+    : [
+        paragraph(run('Reported by', { bold: true }), { align: 'right', spacingAfter: 0 }),
+        paragraph(run(signer?.name || '______________________'), { align: 'right', spacingAfter: 0 }),
+        paragraph(run('Qualification: ______________________'), { align: 'right', spacingAfter: 0 }),
+        paragraph(run('Registration No.: ____________________'), { align: 'right', spacingAfter: 0 }),
+        paragraph(run('Signature: ___________________________'), { align: 'right', spacingAfter: 0 }),
+        paragraph(run(`Date / Time: ${formatTimestamp(signedAt)}`), { align: 'right' }),
+      ].join('');
   const body = [
     headTable,
     paragraph('', { spacingAfter: 0 }),
     patientTable,
     paragraph(run(reportTitle(header)), { style: 'ReportTitle' }),
-    isDraft ? paragraph(run('DRAFT · NOT SIGNED', { bold: true, color: 'C81E1E' }), { align: 'center' }) : '',
+    isDraft ? paragraph(run('DRAFT — NOT SIGNED', { bold: true, color: 'C81E1E' }), { align: 'center' }) : '',
     blocks(doc.body),
-    paragraph(
-      run(
-        isDraft
-          ? 'Draft — not signed. Prepared with AI assistance; to be verified and signed by a qualified radiologist.'
-          : 'Prepared with AI assistance and verified by the reporting radiologist.',
-        { size: 17, color: '5F6E74', italic: true }
-      ),
-      { border: false }
-    ),
+    isDraft
+      ? paragraph(run(DRAFT_DISCLAIMER, { size: 17, color: '5F6E74', italic: true }), { border: false })
+      : signature,
   ].join('');
   // A4 (210 x 297 mm), margins 18 / 16 / 20 mm (1 mm = 56.7 twips).
   const section =
