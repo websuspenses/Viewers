@@ -155,6 +155,18 @@ export function parseReportProgress(value: unknown) {
   return parseJsonLenient<ReportProgress>(value);
 }
 
+/**
+ * Analysis waiting for the AI server (plugin, Gate 2 2026-12-18: MedGemma not
+ * answering - GPU stopped or starting; the study is read when it answers).
+ */
+export function isAnalysisWaiting(analysis: AnalysisProgress | null) {
+  return (
+    String(analysis?.status ?? '')
+      .trim()
+      .toLowerCase() === 'waiting'
+  );
+}
+
 /** Analysis that finished with some frames failed (PACS status `incomplete`). */
 export function isAnalysisIncomplete(analysis: AnalysisProgress | null) {
   return (
@@ -264,6 +276,9 @@ export function getReportPercent(report: ReportProgress | null) {
 export function describeAnalysis(analysis: AnalysisProgress | null) {
   if (!analysis) {
     return '';
+  }
+  if (isAnalysisWaiting(analysis)) {
+    return analysis.message || 'Waiting for the AI server; the study is read when it answers';
   }
   const total = Number(analysis.total) || 0;
   const analyzed = Number(analysis.analyzed) || 0;
@@ -402,17 +417,25 @@ export function reanalysisConfirmText(state: AiStudyState) {
  * POST .../medgemma-analyze {"fresh": true}); answers the number of images.
  * A study the AI is already working on is refused (HTTP 409).
  */
-export async function triggerReanalysis(options: RequestOptions): Promise<number> {
+export async function triggerReanalysis(options: RequestOptions & { headInjury?: boolean }): Promise<number> {
   const url = studyUrl(options.baseUrl, options.studyInstanceUid, 'medgemma-analyze');
+  // head_injury (plugin, Gate 2 2026-12-18): the "Treat as head injury" choice,
+  // kept by the plugin for the report it starts itself when the analysis
+  // completes; an older plugin ignores it and the worklist sends it with the
+  // report request instead.
+  const body: Record<string, unknown> = { fresh: true };
+  if (options.headInjury !== undefined) {
+    body.head_injury = options.headInjury;
+  }
   try {
     const response = await pacsRequest(url, options.authHeaders, {
       method: 'POST',
       signal: options.signal,
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ fresh: true }),
+      body: JSON.stringify(body),
     });
-    const body = parseJsonLenient<{ fresh_instances?: number }>(await response.text());
-    return Number(body?.fresh_instances) || 0;
+    const answer = parseJsonLenient<{ fresh_instances?: number }>(await response.text());
+    return Number(answer?.fresh_instances) || 0;
   } catch (error) {
     if ((error as { status?: number }).status === 409) {
       throw new Error('the AI is already analysing this study or writing its report; try again when it has finished');

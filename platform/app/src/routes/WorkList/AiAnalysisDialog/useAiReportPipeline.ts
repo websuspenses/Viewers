@@ -186,7 +186,7 @@ export default function useAiReportPipeline({
       }
       inFlight.current.add(`reanalyze:${uid}`);
       try {
-        const total = await triggerReanalysis({ baseUrl, studyInstanceUid: uid, authHeaders });
+        const total = await triggerReanalysis({ baseUrl, studyInstanceUid: uid, authHeaders, headInjury });
         emptyPolls.current.delete(uid);
         pollFailures.current.delete(uid);
         resultCache.current.delete(uid);
@@ -267,6 +267,10 @@ export default function useAiReportPipeline({
   );
 
   // Start reports for studies whose analysis has finished, a few at a time.
+  // Since Gate 2 (2026-12-18) the plugin starts the report itself when the
+  // analysis completes (AI_AUTO_REPORT); this request then gets
+  // "already_in_progress" and the worklist follows that run. It still starts
+  // reports where the plugin did not (older plugins, the setting off).
   useEffect(() => {
     if (!autoGenerate || !baseUrl || !authHeaders) {
       return;

@@ -6,6 +6,7 @@ import {
   STAGE_LABELS,
   describeAnalysis,
   isAnalysisIncomplete,
+  isAnalysisWaiting,
   describeReportStep,
   getAnalysisPercent,
   getReportPercent,
@@ -39,6 +40,9 @@ function getReviewContent(review: AiReview | null | undefined) {
 function getBadgeContent(state: AiStudyState) {
   switch (state.stage) {
     case 'analyzing': {
+      if (isAnalysisWaiting(state.analysis)) {
+        return { label: 'Waiting for AI server', detail: describeAnalysis(state.analysis) };
+      }
       const percent = getAnalysisPercent(state.analysis);
       return {
         label: percent ? `Analyzing ${percent}%` : 'Analyzing…',
