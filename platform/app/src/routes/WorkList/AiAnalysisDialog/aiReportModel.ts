@@ -98,6 +98,8 @@ export type AiFindingSummary = {
   /** Head CT screen findings (ai-analysis 1.6.41): measured thickness and top-to-bottom extent in mm. */
   measured_thickness_mm?: number | null;
   measured_extent_mm?: number | null;
+  /** ai-analysis 1.6.69: enlarged ventricles measured in 3D (Evans index). */
+  measured_evans_index?: number | null;
   /**
    * ai-analysis 1.6.57 (narrative_check.urgency_rank): 0 blood or a possible
    * acute infarct, 1 air inside the skull, 2 another time-critical reading,
@@ -1352,7 +1354,8 @@ export function buildEvidenceFindings(
       keyFinding: finding.key_finding === true,
       measured:
         typeof finding.measured_thickness_mm === 'number' ||
-        typeof finding.measured_extent_mm === 'number',
+        typeof finding.measured_extent_mm === 'number' ||
+        typeof finding.measured_evans_index === 'number',
       measuredMm: typeof finding.measured_thickness_mm === 'number' ? finding.measured_thickness_mm : null,
       urgency: typeof finding.urgency === 'number' ? finding.urgency : null,
       measuredArea: typeof finding.measured_area_mm2 === 'number' ? finding.measured_area_mm2 : null,

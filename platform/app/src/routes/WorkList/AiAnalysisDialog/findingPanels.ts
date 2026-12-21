@@ -97,6 +97,12 @@ const SHORT_REASONS: [RegExp, string][] = [
   [/not read by a model: air inside/i, 'measured: air inside the skull'],
   [/not read by a model: scalp/i, 'measured: scalp swelling'],
   [/not read by a model: air pockets/i, 'measured: air under the skin'],
+  // ai-analysis 1.6.68: a shunt catheter / wire read as calcifications.
+  [/a tube or wire \(shunt catheter, device\)/i, 'device (metal), not calcium'],
+  // ai-analysis 1.6.68 (AI_CT_3D_REPORT): a blood reading the 3D measurement does not support.
+  [/3D bleed measurement of the whole series \(TotalSegmentator\) found no acute blood/i, '3D: no blood found here'],
+  // ai-analysis 1.6.69: enlarged ventricles measured in 3D (Evans index above 0.30).
+  [/measured in 3D by a ventricle model/i, 'measured in 3D: enlarged ventricles'],
   [/possible acute infarct/i, 'possible acute infarct'],
   [/possible haemorrhage/i, 'possible haemorrhage'],
   // 1.6.36: head CT readings in the bone / subdural windows, faint spots, contrast.
