@@ -1355,7 +1355,10 @@ export function buildEvidenceFindings(
       measured:
         typeof finding.measured_thickness_mm === 'number' ||
         typeof finding.measured_extent_mm === 'number' ||
-        typeof finding.measured_evans_index === 'number',
+        typeof finding.measured_evans_index === 'number' ||
+        // ai-analysis 1.6.70: a 3D ventricle outline too large to give an index.
+        // Track A part 2: acute blood the 3D bleed model found.
+        /measured in 3D by a (ventricle|bleed) model/i.test(String(finding.description || '')),
       measuredMm: typeof finding.measured_thickness_mm === 'number' ? finding.measured_thickness_mm : null,
       urgency: typeof finding.urgency === 'number' ? finding.urgency : null,
       measuredArea: typeof finding.measured_area_mm2 === 'number' ? finding.measured_area_mm2 : null,

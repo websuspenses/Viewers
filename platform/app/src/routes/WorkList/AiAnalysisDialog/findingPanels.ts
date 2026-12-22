@@ -99,10 +99,20 @@ const SHORT_REASONS: [RegExp, string][] = [
   [/not read by a model: air pockets/i, 'measured: air under the skin'],
   // ai-analysis 1.6.68: a shunt catheter / wire read as calcifications.
   [/a tube or wire \(shunt catheter, device\)/i, 'device (metal), not calcium'],
+  // ai-analysis 1.6.73: the device stated once (radiologist 2026-12-22).
+  [/shunt catheter or other device - check its position/i, 'device: shunt tube / metal'],
   // ai-analysis 1.6.68 (AI_CT_3D_REPORT): a blood reading the 3D measurement does not support.
-  [/3D bleed measurement of the whole series \(TotalSegmentator\) found no acute blood/i, '3D: no blood found here'],
+  [/3D bleed measurement of the whole series \(TotalSegmentator\) found no acute blood/i, '3D: no blood found here (note only)'],
   // ai-analysis 1.6.69: enlarged ventricles measured in 3D (Evans index above 0.30).
+  [/outline of the lateral ventricles is larger than\s+ventricles can be/i, '3D: outline too large, no index'],
+  // ai-analysis 1.6.73: Evans index 0.30-0.35 from 60 years, the index only.
+  [/listed as the index only/i, '3D: Evans index, within range for age'],
   [/measured in 3D by a ventricle model/i, 'measured in 3D: enlarged ventricles'],
+  [/acute blood measured in 3D by a bleed model/i, '3D: blood no AI reading reported'],
+  // ai-analysis 1.6.70 (review option calcification_spot): before the generic calcium pattern.
+  [/no calcium-dense spot of its own/i, 'no calcium spot'],
+  // ai-analysis 1.6.73: a 100-149 HU point kept for review.
+  [/a denser point of 100-149 HU/i, 'doubtful calcium (100-149 HU)'],
   [/possible acute infarct/i, 'possible acute infarct'],
   [/possible haemorrhage/i, 'possible haemorrhage'],
   // 1.6.36: head CT readings in the bone / subdural windows, faint spots, contrast.
