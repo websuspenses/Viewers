@@ -78,13 +78,29 @@ import {
   readLocalDraft,
   removeFindingBlock,
   restoreFindingBlock,
+  acceptUnverifiedFinding,
   wordDiffHtml,
   writeLocalDraft,
 } from './reportDocument';
 import './aiReportEditor.css';
 
 type Source = 'radiologist' | 'ai_draft' | 'template' | 'blank';
-type FindingState = { decision: 'kept' | 'removed'; removedHtml?: string };
+type FindingState = { decision: 'kept' | 'removed'; removedHtml?: string; removedImpressionHtml?: string; reason?: string };
+
+/**
+ * Blood only the 3D model found (ai-analysis 1.6.74, radiologist 2026-12-25):
+ * an unverified line in the draft that the radiologist keeps or removes before
+ * signing; a removal is logged with what it was ("please log false positives").
+ */
+const is3dOnlyBlood = (finding: AiFindingSummary) =>
+  /acute blood measured in 3D by a bleed model/i.test(finding.description || '');
+const FALSE_POSITIVE_REASONS = [
+  'Calcification',
+  'Dense venous sinus',
+  'Beam hardening',
+  'Partial volume',
+  'Other',
+];
 type FrameView = { loading: boolean; original?: string; marked?: string; error?: boolean };
 
 const EDITOR_OPTIONS = {
@@ -188,6 +204,8 @@ export default function AiReportEditor() {
   const [conflict, setConflict] = useState('');
   const [restoreOffer, setRestoreOffer] = useState<{ html: string; savedAt: string } | null>(null);
   const [findingStates, setFindingStates] = useState<Record<string, FindingState>>({});
+  const [rejecting, setRejecting] = useState<AiFindingSummary | null>(null);
+  const [rejectReason, setRejectReason] = useState('');
   const [toast, setToast] = useState<{ severity: 'success' | 'error' | 'info' | 'warning'; text: string } | null>(null);
   const [submitOpen, setSubmitOpen] = useState(false);
   const [diffHtml, setDiffHtml] = useState<string | null>(null);
@@ -330,11 +348,20 @@ export default function AiReportEditor() {
   useEffect(() => () => window.clearTimeout(autosaveTimer.current), []);
 
   // ---- findings: keep / remove ----
-  const decideFinding = (finding: AiFindingSummary, decision: 'kept' | 'removed') => {
+  const decideFinding = (finding: AiFindingSummary, decision: 'kept' | 'removed', reason?: string) => {
     const key = findingKey(finding);
     const current = findingStates[key];
+    if (decision === 'removed' && current?.decision !== 'removed' && is3dOnlyBlood(finding) && !reason) {
+      // What the 3D model took for blood, logged with the removal.
+      setRejecting(finding);
+      return;
+    }
     if (decision === 'removed' && current?.decision !== 'removed') {
-      const result = removeFindingBlock(contentRef.current, finding.name || '');
+      // The draft states a finding by its review label (ai-analysis 1.6.36), else its name.
+      let result = removeFindingBlock(contentRef.current, finding.label || finding.name || '');
+      if (!result.found && finding.label) {
+        result = removeFindingBlock(contentRef.current, finding.name || '');
+      }
       if (result.found) {
         setEditorHtml(result.html);
         setToast({ severity: 'info', text: `"${finding.name}" removed from the report text` });
@@ -342,12 +369,23 @@ export default function AiReportEditor() {
         setToast({ severity: 'warning', text: `"${finding.name}" is not a separate block in the report — edit the text by hand` });
         markDirty();
       }
-      setFindingStates(states => ({ ...states, [key]: { decision, removedHtml: result.removedHtml } }));
+      setFindingStates(states => ({
+        ...states,
+        [key]: { decision, removedHtml: result.removedHtml, removedImpressionHtml: result.removedImpressionHtml, reason },
+      }));
       return;
     }
+    let html = contentRef.current;
     if (decision === 'kept' && current?.decision === 'removed' && current.removedHtml) {
-      setEditorHtml(restoreFindingBlock(contentRef.current, current.removedHtml));
+      html = restoreFindingBlock(html, current.removedHtml, current.removedImpressionHtml);
       setToast({ severity: 'info', text: `"${finding.name}" put back under Findings` });
+    }
+    if (decision === 'kept' && is3dOnlyBlood(finding)) {
+      // Accepted: the "unverified" cue leaves the draft.
+      html = acceptUnverifiedFinding(html, finding.label || finding.name || '');
+    }
+    if (html !== contentRef.current) {
+      setEditorHtml(html);
     } else {
       markDirty();
     }
@@ -363,6 +401,7 @@ export default function AiReportEditor() {
         modality: f.modality,
         flags: verifyReason(f.description) ? [verifyReason(f.description)] : [],
         decision: findingStates[findingKey(f)].decision,
+        ...(findingStates[findingKey(f)].reason ? { reason: findingStates[findingKey(f)].reason } : {}),
       }));
 
   // ---- evidence images (lazy, cached per frame of a series) ----
@@ -1052,6 +1091,46 @@ export default function AiReportEditor() {
           )}
         </>
       )}
+
+      {/* Remove blood only the 3D model found: what was it? (logged as a false positive) */}
+      <Dialog open={!!rejecting} onClose={() => setRejecting(null)} aria-labelledby="are-reject3d-title">
+        <DialogTitle id="are-reject3d-title">Remove the AI 3D blood measurement?</DialogTitle>
+        <DialogContent>
+          <p className="are-muted">What did the 3D model take for blood? This is kept to measure the model.</p>
+          <div role="radiogroup" aria-labelledby="are-reject3d-title">
+            {FALSE_POSITIVE_REASONS.map(option => (
+              <label key={option} style={{ display: 'block', margin: '4px 0' }}>
+                <input
+                  type="radio"
+                  name="are-reject3d"
+                  value={option}
+                  checked={rejectReason === option}
+                  onChange={() => setRejectReason(option)}
+                />{' '}
+                {option}
+              </label>
+            ))}
+          </div>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setRejecting(null)}>Cancel</Button>
+          <Button
+            variant="contained"
+            color="error"
+            disabled={!rejectReason}
+            onClick={() => {
+              const finding = rejecting;
+              setRejecting(null);
+              if (finding) {
+                decideFinding(finding, 'removed', rejectReason);
+              }
+              setRejectReason('');
+            }}
+          >
+            Remove
+          </Button>
+        </DialogActions>
+      </Dialog>
 
       {/* Submit */}
       <Dialog open={submitOpen} onClose={() => !saving && setSubmitOpen(false)} aria-labelledby="are-submit-title">

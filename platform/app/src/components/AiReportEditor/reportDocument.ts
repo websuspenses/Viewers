@@ -56,34 +56,88 @@ export function normalizeName(text: string) {
 
 const isHeading = (el: Element | null, levels: string[]) => !!el && levels.includes(el.tagName);
 
+/** A paragraph that starts with bold text: a finding's name in the clinical draft ("**Name** — verify"). */
+const isBoldLead = (el: Element | null) => {
+  if (!el || el.tagName !== 'P') {
+    return false;
+  }
+  const lead = el.firstElementChild;
+  return (
+    !!lead &&
+    (lead.tagName === 'STRONG' || lead.tagName === 'B') &&
+    (el.textContent || '').trim().startsWith((lead.textContent || '').trim())
+  );
+};
+
+const namesFinding = (el: Element, target: string) => {
+  const text = normalizeName(el.textContent || '');
+  return !!target && (text === target || text.includes(target) || (text.length > 8 && target.includes(text)));
+};
+
+/** The finding's block: its heading (<h3>/<h4>, or a bold-led paragraph) and what follows up to the next block. */
+function findingBlock(doc: Document, target: string): Element[] {
+  const heading = Array.from(doc.body.querySelectorAll('h3,h4,p')).find(
+    el => (el.tagName !== 'P' || isBoldLead(el)) && namesFinding(el, target)
+  );
+  if (!heading) {
+    return [];
+  }
+  const block: Element[] = [heading];
+  if (heading.tagName === 'P') {
+    // The clinical draft's block: the bold name and its one list ("- Location / Images / description").
+    const list = heading.nextElementSibling;
+    if (list && list.tagName === 'UL') {
+      block.push(list);
+    }
+    return block;
+  }
+  let next = heading.nextElementSibling;
+  while (next && !isHeading(next, ['H1', 'H2', 'H3', 'H4'])) {
+    block.push(next);
+    next = next.nextElementSibling;
+  }
+  return block;
+}
+
+/** The Impression section's list items that name the finding. */
+function impressionItems(doc: Document, target: string): Element[] {
+  const heading = Array.from(doc.body.querySelectorAll('h2')).find(el =>
+    /^impression\b/i.test((el.textContent || '').trim())
+  );
+  const items: Element[] = [];
+  let next = heading?.nextElementSibling || null;
+  while (next && next.tagName !== 'H2') {
+    // Only items that contain the whole name: a short item ("Calcification.") is not taken for it.
+    next.querySelectorAll('li').forEach(li => target && normalizeName(li.textContent || '').includes(target) && items.push(li));
+    next = next.nextElementSibling;
+  }
+  return items;
+}
+
 /**
- * Removes the report block for one finding: the <h3> whose text names the
- * finding (the AI writes "### [HIGH PRIORITY] Name") and everything after it up
- * to the next <h2>/<h3>. Returns the removed HTML so it can be restored.
+ * Removes the report block for one finding - the <h3> whose text names the
+ * finding (the AI writes "### [HIGH PRIORITY] Name"), or the bold-led paragraph
+ * of the clinical draft ("**Name** — verify", ai-analysis 1.6.62), and what
+ * follows up to the next block - and its Impression items. Returns the removed
+ * HTML so it can be restored.
  */
 export function removeFindingBlock(html: string, findingName: string) {
   const target = normalizeName(findingName);
   const doc = new DOMParser().parseFromString(`<body>${html}</body>`, 'text/html');
-  const heading = Array.from(doc.body.querySelectorAll('h3,h4')).find(el => {
-    const text = normalizeName(el.textContent || '');
-    return target && (text === target || text.includes(target) || (text.length > 8 && target.includes(text)));
-  });
-  if (!heading) {
-    return { html, removedHtml: '', found: false };
+  const removed = findingBlock(doc, target);
+  if (!removed.length) {
+    return { html, removedHtml: '', removedImpressionHtml: '', found: false };
   }
-  const removed: Element[] = [heading];
-  let next = heading.nextElementSibling;
-  while (next && !isHeading(next, ['H1', 'H2', 'H3', 'H4'])) {
-    removed.push(next);
-    next = next.nextElementSibling;
-  }
+  const items = impressionItems(doc, target);
   const removedHtml = removed.map(el => el.outerHTML).join('');
+  const removedImpressionHtml = items.map(el => el.outerHTML).join('');
   removed.forEach(el => el.remove());
-  return { html: doc.body.innerHTML, removedHtml, found: true };
+  items.forEach(el => el.remove());
+  return { html: doc.body.innerHTML, removedHtml, removedImpressionHtml, found: true };
 }
 
-/** Puts a removed finding block back at the end of the Findings section. */
-export function restoreFindingBlock(html: string, removedHtml: string) {
+/** Puts a removed finding block back at the end of the Findings section (and its Impression items). */
+export function restoreFindingBlock(html: string, removedHtml: string, removedImpressionHtml = '') {
   if (!removedHtml) {
     return html;
   }
@@ -106,6 +160,37 @@ export function restoreFindingBlock(html: string, removedHtml: string) {
     } else {
       doc.body.append(node);
     }
+  });
+  if (removedImpressionHtml) {
+    const impression = Array.from(doc.body.querySelectorAll('h2')).find(el =>
+      /^impression\b/i.test((el.textContent || '').trim())
+    );
+    let list = impression?.nextElementSibling || null;
+    while (list && list.tagName !== 'H2' && list.tagName !== 'OL' && list.tagName !== 'UL') {
+      list = list.nextElementSibling;
+    }
+    if (list && (list.tagName === 'OL' || list.tagName === 'UL')) {
+      const items = new DOMParser().parseFromString(`<body><ol>${removedImpressionHtml}</ol></body>`, 'text/html');
+      items.body.querySelectorAll('li').forEach(li => list!.append(doc.importNode(li, true)));
+    }
+  }
+  return doc.body.innerHTML;
+}
+
+/**
+ * The draft cue of blood only the 3D model found (ai-analysis 1.6.74,
+ * radiologist 2026-12-25: "an unverified line the radiologist accepts or
+ * rejects before sign-off"), taken out of the finding's block and Impression
+ * items when the radiologist keeps it.
+ */
+export const UNVERIFIED_3D_CUE = /\s*—\s*UNVERIFIED AI 3D MEASUREMENT: accept or reject before signing/g;
+const UNVERIFIED_3D_SENTENCE = /\s*Accept \(Keep\) or reject \(Remove\) before signing\./g;
+
+export function acceptUnverifiedFinding(html: string, findingName: string) {
+  const target = normalizeName(findingName);
+  const doc = new DOMParser().parseFromString(`<body>${html}</body>`, 'text/html');
+  [...findingBlock(doc, target), ...impressionItems(doc, target)].forEach(el => {
+    el.innerHTML = el.innerHTML.replace(UNVERIFIED_3D_CUE, '').replace(UNVERIFIED_3D_SENTENCE, '');
   });
   return doc.body.innerHTML;
 }

@@ -43,6 +43,8 @@ export type FindingDecision = {
   modality?: string;
   flags?: string[];
   decision: 'kept' | 'removed';
+  /** Why a 3D-only blood line was removed (ai-analysis 1.6.74): the false-positive log. */
+  reason?: string;
 };
 
 export type SaveResult = {

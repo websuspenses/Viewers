@@ -107,8 +107,13 @@ const SHORT_REASONS: [RegExp, string][] = [
   [/outline of the lateral ventricles is larger than\s+ventricles can be/i, '3D: outline too large, no index'],
   // ai-analysis 1.6.73: Evans index 0.30-0.35 from 60 years, the index only.
   [/listed as the index only/i, '3D: Evans index, within range for age'],
-  [/measured in 3D by a ventricle model/i, 'measured in 3D: enlarged ventricles'],
+  [/measured in 3D by a ventricle model/i, '3D: ventricles enlarged by Evans index'],
   [/acute blood measured in 3D by a bleed model/i, '3D: blood no AI reading reported'],
+  // ai-analysis 1.6.74 (radiologist 2026-12-25).
+  [/possible metal \/ device \/ foreign body/i, 'possible metal / device (MRI safety)'],
+  [/surgery is recorded in the clinical\s+notes/i, 'after surgery: surgical material or calcification'],
+  [/calcification or haemorrhage - check it/i, 'calcification vs haemorrhage'],
+  [/usually normal \(pineal, choroid plexus, falx/i, 'atypical calcification'],
   // ai-analysis 1.6.70 (review option calcification_spot): before the generic calcium pattern.
   [/no calcium-dense spot of its own/i, 'no calcium spot'],
   // ai-analysis 1.6.73: a 100-149 HU point kept for review.
