@@ -20,6 +20,7 @@ import RefreshIcon from '@mui/icons-material/Refresh';
 import AutorenewIcon from '@mui/icons-material/Autorenew';
 import ReplayIcon from '@mui/icons-material/Replay';
 import WarningAmberIcon from '@mui/icons-material/WarningAmber';
+import StopCircleOutlinedIcon from '@mui/icons-material/StopCircleOutlined';
 import Button from '@mui/material/Button';
 import Box from '@mui/material/Box';
 import Stack from '@mui/material/Stack';
@@ -78,14 +79,21 @@ import {
 import { buildCiaiReportHtml } from './buildCiaiReportHtml';
 import { buildReportViewerHtml } from './buildReportViewerHtml';
 import {
+  AiCancelStatus,
+  AiCancelTarget,
   AiStage,
   AiStudyState,
   STAGE_LABELS,
+  cancelledTarget,
+  describeAiError,
   describeAnalysis,
+  isAnalysisIncomplete,
+  isAnalysisWaiting,
   reanalysisBlockedReason,
   reanalysisConfirmText,
 } from './aiPipeline';
 import AiPipelineTracker from './AiPipelineTracker';
+import AiStatusCard from './AiStatusCard';
 import AiReviewBar from './AiReviewBar';
 import { AiReview, ReviewApi, sendViewedEvent } from './aiReview';
 
@@ -124,6 +132,11 @@ type Props = {
    * with the reason when the PACS refuses. Omitted → no button.
    */
   onReanalyze?: (options?: { headInjury?: boolean }) => Promise<void>;
+  /**
+   * Cancel (2026-12-28): stops the study's image analysis or report run.
+   * Omitted → no cancel buttons.
+   */
+  onCancel?: (what: AiCancelTarget) => Promise<AiCancelStatus>;
   loadResult: (options?: { force?: boolean }) => Promise<AiCompletePayload>;
   /** Original, heatmap and AI-marking images for a heatmap `frame_key`, as data URIs. */
   loadFrameImages: (
@@ -1036,6 +1049,7 @@ export default function AiAnalysisDialog({
   aiState,
   onGenerateReport,
   onReanalyze,
+  onCancel,
   loadResult,
   loadFrameImages,
   review,
@@ -1213,9 +1227,22 @@ export default function AiAnalysisDialog({
     () => (completePayload ? classifyAiAnalysisResult(completePayload, []) : null),
     [completePayload]
   );
+  // A run a user cancelled reads "cancelled" (amber), not "failed".
+  const cancelledWhat = cancelledTarget(aiState);
   const displayStatus: AiDialogStatus =
-    resultStatus || (isReady && isLoadingResult ? 'running' : STAGE_DIALOG_STATUS[aiState.stage]);
-  const displayLabel = resultStatus ? STATUS_LABELS[resultStatus] : STAGE_LABELS[aiState.stage];
+    resultStatus ||
+    (isReady && isLoadingResult
+      ? 'running'
+      : cancelledWhat
+      ? 'warning'
+      : STAGE_DIALOG_STATUS[aiState.stage]);
+  const displayLabel = resultStatus
+    ? STATUS_LABELS[resultStatus]
+    : cancelledWhat
+    ? cancelledWhat === 'analysis'
+      ? 'Analysis cancelled'
+      : 'Report cancelled'
+    : STAGE_LABELS[aiState.stage];
 
   const reportText = completePayload?.report?.report_text || '';
   const reportHtml = useMemo(
@@ -1445,6 +1472,235 @@ export default function AiAnalysisDialog({
     );
   };
 
+  // Cancel (2026-12-28): the run stops at its next step (the images being read
+  // finish first), so the button reads "Cancelling…" until the stage changes.
+  const [cancelling, setCancelling] = useState<AiCancelTarget | null>(null);
+  useEffect(() => {
+    setCancelling(null);
+  }, [aiState.stage, study.studyInstanceUid]);
+  const handleCancel = (what: AiCancelTarget) => {
+    if (!onCancel) {
+      return;
+    }
+    const question =
+      what === 'analysis'
+        ? 'Cancel the AI analysis of this study?\n\nImages not yet read are dropped; the images being read now finish first (up to about 2 minutes). No AI report is written.\n\nYou can start it again later with Re-analyze.'
+        : 'Cancel the AI report of this study?\n\nThe report run stops at its next step (up to about 2 minutes) and no new AI draft is sent. The image analysis is kept.\n\nYou can start it again later with Try again.';
+    if (!window.confirm(question)) {
+      return;
+    }
+    setCancelling(what);
+    onCancel(what)
+      .then(status => {
+        if (status === 'not_running') {
+          setCancelling(null);
+          window.alert(
+            `Nothing to cancel: the ${what === 'analysis' ? 'image analysis' : 'report'} is no longer running.`
+          );
+        }
+      })
+      .catch(error => {
+        setCancelling(null);
+        window.alert(`Could not cancel: ${error instanceof Error ? error.message : 'unknown error'}.`);
+      });
+  };
+
+  const PRIMARY_BUTTON_SX = { backgroundColor: '#0a7c6c', '&:hover': { backgroundColor: '#0c917e' } };
+  const cancelButton = (what: AiCancelTarget) =>
+    onCancel ? (
+      <Button
+        variant="outlined"
+        size="small"
+        onClick={() => handleCancel(what)}
+        disabled={cancelling !== null}
+        startIcon={
+          cancelling === what ? (
+            <CircularProgress
+              size={14}
+              thickness={5}
+              sx={{ color: 'inherit' }}
+            />
+          ) : (
+            <StopCircleOutlinedIcon />
+          )
+        }
+        sx={{
+          color: '#ffd2c8',
+          borderColor: 'rgba(255, 143, 122, 0.55)',
+          '&:hover': { borderColor: '#ff8f7a', background: 'rgba(255, 143, 122, 0.08)' },
+          '&.Mui-disabled': { color: '#b99a93', borderColor: 'rgba(255, 143, 122, 0.3)' },
+        }}
+      >
+        {cancelling === what ? 'Cancelling…' : what === 'analysis' ? 'Cancel analysis' : 'Cancel report'}
+      </Button>
+    ) : null;
+  const reanalyzeButton = canReanalyze ? (
+    <Button
+      variant="outlined"
+      size="small"
+      onClick={handleReanalyze}
+      startIcon={<ReplayIcon />}
+      sx={ACTION_BUTTON_SX}
+    >
+      Re-analyze
+    </Button>
+  ) : null;
+  const reportButton = (label: string) => (
+    <Button
+      variant="contained"
+      size="small"
+      onClick={startReport}
+      startIcon={label === 'Try again' ? <RefreshIcon /> : <AutorenewIcon />}
+      sx={PRIMARY_BUTTON_SX}
+    >
+      {label}
+    </Button>
+  );
+  const RUNNING_NOTE =
+    'This runs on the server. You can close this window: the worklist keeps tracking it and the report opens here when it is ready.';
+
+  const renderStatusCard = () => {
+    const stage = aiState.stage;
+    if (isReady && resultError) {
+      const { summary, details } = describeAiError(resultError, 'The AI report could not be loaded.');
+      return (
+        <AiStatusCard
+          tone="error"
+          title="The AI report could not be loaded"
+          message={summary}
+          details={details}
+          actions={
+            <>
+              <Button
+                variant="contained"
+                size="small"
+                onClick={() => setReloadCount(count => count + 1)}
+                startIcon={<RefreshIcon />}
+                sx={PRIMARY_BUTTON_SX}
+              >
+                Try again
+              </Button>
+              {canRegenerate && headInjuryControl}
+              {canRegenerate && (
+                <Button
+                  variant="outlined"
+                  size="small"
+                  onClick={handleRegenerate}
+                  startIcon={<AutorenewIcon />}
+                  sx={ACTION_BUTTON_SX}
+                >
+                  Regenerate
+                </Button>
+              )}
+              {reanalyzeButton}
+            </>
+          }
+        />
+      );
+    }
+    if (stage === 'analyzing') {
+      const waiting = isAnalysisWaiting(aiState.analysis);
+      return (
+        <AiStatusCard
+          tone="progress"
+          title={waiting ? 'Waiting for the AI server' : 'Image analysis in progress'}
+          message={
+            waiting
+              ? 'The AI server is not answering yet (stopped or starting). The study is read automatically when it answers.'
+              : RUNNING_NOTE
+          }
+          actions={cancelButton('analysis')}
+          note={
+            cancelling === 'analysis'
+              ? 'Stopping: the images being read now finish first, then the analysis ends as cancelled.'
+              : undefined
+          }
+        />
+      );
+    }
+    if (stage === 'queued' || stage === 'generating') {
+      return (
+        <AiStatusCard
+          tone="progress"
+          title={stage === 'queued' ? 'AI report queued' : 'Writing the AI report'}
+          message={RUNNING_NOTE}
+          actions={cancelButton('report')}
+          note={cancelling === 'report' ? 'Stopping at the next step of the report run.' : undefined}
+        />
+      );
+    }
+    if (stage === 'analyzed') {
+      return (
+        <AiStatusCard
+          tone="success"
+          title="Image analysis complete"
+          message={
+            isAnalysisIncomplete(aiState.analysis)
+              ? 'Some images could not be read. Generating the report reads them again first.'
+              : 'The AI report has not been generated yet.'
+          }
+          actions={
+            <>
+              {headInjuryControl}
+              {reportButton('Generate report')}
+              {reanalyzeButton}
+            </>
+          }
+        />
+      );
+    }
+    if (stage === 'reportFailed') {
+      const cancelled = cancelledWhat === 'report';
+      const { summary, details } = describeAiError(aiState.error, 'Report generation failed.');
+      return (
+        <AiStatusCard
+          tone={cancelled ? 'cancelled' : 'error'}
+          title={cancelled ? 'AI report cancelled' : 'AI report failed'}
+          message={summary}
+          details={details}
+          actions={
+            <>
+              {headInjuryControl}
+              {reportButton(cancelled ? 'Generate report' : 'Try again')}
+              {reanalyzeButton}
+            </>
+          }
+        />
+      );
+    }
+    if (stage === 'analysisFailed') {
+      const cancelled = cancelledWhat === 'analysis';
+      const { summary, details } = describeAiError(aiState.error, 'Image analysis failed.');
+      return (
+        <AiStatusCard
+          tone={cancelled ? 'cancelled' : 'error'}
+          title={cancelled ? 'Image analysis cancelled' : 'Image analysis failed'}
+          message={summary}
+          details={details}
+          actions={
+            reanalyzeButton ? (
+              <>
+                {headInjuryControl}
+                {reanalyzeButton}
+              </>
+            ) : undefined
+          }
+          note={reanalyzeButton ? undefined : 'Re-upload the study to run it again.'}
+        />
+      );
+    }
+    if (stage === 'none') {
+      return (
+        <AiStatusCard
+          tone="info"
+          title="No AI analysis yet"
+          message="Analysis runs automatically for newly uploaded studies."
+        />
+      );
+    }
+    return null;
+  };
+
   const renderPipelineState = () => {
     if (isReady && isLoadingResult) {
       return (
@@ -1467,88 +1723,7 @@ export default function AiAnalysisDialog({
     return (
       <Stack spacing={2}>
         <AiPipelineTracker state={aiState} />
-
-        {isReady && resultError && (
-          <Alert
-            severity="error"
-            action={
-              <Button
-                color="inherit"
-                size="small"
-                onClick={() => setReloadCount(count => count + 1)}
-              >
-                Try again
-              </Button>
-            }
-          >
-            {resultError}
-          </Alert>
-        )}
-
-        {aiState.stage === 'analyzed' && (
-          <Alert
-            severity="info"
-            action={
-              <Stack
-                direction="row"
-                alignItems="center"
-              >
-                {headInjuryControl}
-                <Button
-                  color="inherit"
-                  size="small"
-                  onClick={startReport}
-                >
-                  Generate report
-                </Button>
-              </Stack>
-            }
-          >
-            Image analysis is complete. The report has not been generated yet.
-          </Alert>
-        )}
-
-        {aiState.stage === 'reportFailed' && (
-          <Alert
-            severity="error"
-            action={
-              <Stack
-                direction="row"
-                alignItems="center"
-              >
-                {headInjuryControl}
-                <Button
-                  color="inherit"
-                  size="small"
-                  onClick={startReport}
-                >
-                  Try again
-                </Button>
-              </Stack>
-            }
-          >
-            {aiState.error || 'Report generation failed.'}
-          </Alert>
-        )}
-
-        {aiState.stage === 'analysisFailed' && (
-          <Alert severity="error">
-            {aiState.error || 'Image analysis failed.'} Re-upload the study to run it again.
-          </Alert>
-        )}
-
-        {aiState.stage === 'none' && (
-          <Alert severity="info">
-            This study has no AI analysis. Analysis runs automatically for newly uploaded studies.
-          </Alert>
-        )}
-
-        {['analyzing', 'queued', 'generating'].includes(aiState.stage) && (
-          <Box sx={{ color: '#7f9ea9', fontSize: 12 }}>
-            This runs on the server. You can close this window — the worklist keeps tracking it
-            and the report opens here when it is ready.
-          </Box>
-        )}
+        {renderStatusCard()}
       </Stack>
     );
   };
@@ -2176,8 +2351,8 @@ export default function AiAnalysisDialog({
           </Tooltip>
         )}
 
-        {(canRegenerate || canReanalyze) && headInjuryControl}
-        {canRegenerate && (
+        {hasResults && (canRegenerate || canReanalyze) && headInjuryControl}
+        {hasResults && canRegenerate && (
           <Tooltip title="Run the report again on the same image analysis (no re-upload)">
             <span>
               <Button
@@ -2192,7 +2367,7 @@ export default function AiAnalysisDialog({
             </span>
           </Tooltip>
         )}
-        {canReanalyze && (
+        {hasResults && canReanalyze && (
           <Tooltip title="Read every image again with the AI, then generate a new report (no re-upload)">
             <span>
               <Button
@@ -2229,74 +2404,78 @@ export default function AiAnalysisDialog({
         )}
 
         <Box sx={{ flex: 1 }} />
-        <Button
-          variant="outlined"
-          onClick={handleOpenReportViewer}
-          disabled={!exportsReady}
-          startIcon={<OpenInNewIcon />}
-          endIcon={
-            <Chip
-              label="BETA"
-              size="small"
-              sx={{
-                height: 16,
-                fontSize: 9,
-                fontWeight: 900,
-                letterSpacing: 0.5,
-                color: '#05221c',
-                backgroundColor: '#12a58c',
-                '& .MuiChip-label': { padding: '0 5px' },
-              }}
-            />
-          }
-          sx={{ color: '#6ee7d0', borderColor: '#12a58c' }}
-        >
-          Report UI
-        </Button>
-        <Button
-          variant="outlined"
-          onClick={handleCopyReport}
-          disabled={!reportText}
-          startIcon={<ContentCopyIcon />}
-          sx={ACTION_BUTTON_SX}
-        >
-          Copy Report
-        </Button>
-        <Button
-          variant="outlined"
-          onClick={handleDownloadDoc}
-          disabled={!exportsReady}
-          startIcon={<DescriptionIcon />}
-          sx={ACTION_BUTTON_SX}
-        >
-          DOC
-        </Button>
-        <Tooltip title="Opens the print view — choose “Save as PDF”">
-          <span>
-            <Button
-              variant="outlined"
-              onClick={handleDownloadPdf}
-              disabled={!exportsReady}
-              startIcon={<PictureAsPdfIcon />}
-              sx={ACTION_BUTTON_SX}
-            >
-              PDF
-            </Button>
-          </span>
-        </Tooltip>
-        <Tooltip title="Raw AI result, as returned by the server">
-          <span>
-            <Button
-              variant="outlined"
-              onClick={handleDownloadJson}
-              disabled={!hasResults}
-              startIcon={<DataObjectIcon />}
-              sx={ACTION_BUTTON_SX}
-            >
-              JSON
-            </Button>
-          </span>
-        </Tooltip>
+        {hasResults && (
+          <>
+          <Button
+            variant="outlined"
+            onClick={handleOpenReportViewer}
+            disabled={!exportsReady}
+            startIcon={<OpenInNewIcon />}
+            endIcon={
+              <Chip
+                label="BETA"
+                size="small"
+                sx={{
+                  height: 16,
+                  fontSize: 9,
+                  fontWeight: 900,
+                  letterSpacing: 0.5,
+                  color: '#05221c',
+                  backgroundColor: '#12a58c',
+                  '& .MuiChip-label': { padding: '0 5px' },
+                }}
+              />
+            }
+            sx={{ color: '#6ee7d0', borderColor: '#12a58c' }}
+          >
+            Report UI
+          </Button>
+          <Button
+            variant="outlined"
+            onClick={handleCopyReport}
+            disabled={!reportText}
+            startIcon={<ContentCopyIcon />}
+            sx={ACTION_BUTTON_SX}
+          >
+            Copy Report
+          </Button>
+          <Button
+            variant="outlined"
+            onClick={handleDownloadDoc}
+            disabled={!exportsReady}
+            startIcon={<DescriptionIcon />}
+            sx={ACTION_BUTTON_SX}
+          >
+            DOC
+          </Button>
+          <Tooltip title="Opens the print view — choose “Save as PDF”">
+            <span>
+              <Button
+                variant="outlined"
+                onClick={handleDownloadPdf}
+                disabled={!exportsReady}
+                startIcon={<PictureAsPdfIcon />}
+                sx={ACTION_BUTTON_SX}
+              >
+                PDF
+              </Button>
+            </span>
+          </Tooltip>
+          <Tooltip title="Raw AI result, as returned by the server">
+            <span>
+              <Button
+                variant="outlined"
+                onClick={handleDownloadJson}
+                disabled={!hasResults}
+                startIcon={<DataObjectIcon />}
+                sx={ACTION_BUTTON_SX}
+              >
+                JSON
+              </Button>
+            </span>
+          </Tooltip>
+          </>
+        )}
         <Button
           variant="contained"
           onClick={onClose}

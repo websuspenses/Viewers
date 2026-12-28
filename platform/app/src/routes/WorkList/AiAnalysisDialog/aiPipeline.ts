@@ -444,6 +444,111 @@ export async function triggerReanalysis(options: RequestOptions & { headInjury?:
   }
 }
 
+export type AiCancelTarget = 'analysis' | 'report';
+export type AiCancelStatus = 'cancelling' | 'cancelled' | 'not_running';
+
+/**
+ * Cancels the study's image analysis or report run (plugin 2026-12-28,
+ * POST .../ai-cancel {"what"}). "cancelling": the run stops at its next step
+ * (the images being read finish first); "cancelled": nothing was running any
+ * more (a run left "started" by a server restart, a study on the waiting list)
+ * and the stored status now says cancelled; "not_running": nothing to cancel.
+ * A plugin without the route answers 404 / 405.
+ */
+export async function cancelAiRun(options: RequestOptions & { what: AiCancelTarget }): Promise<AiCancelStatus> {
+  const url = studyUrl(options.baseUrl, options.studyInstanceUid, 'ai-cancel');
+  try {
+    const response = await pacsRequest(url, options.authHeaders, {
+      method: 'POST',
+      signal: options.signal,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ what: options.what }),
+    });
+    const answer = parseJsonLenient<{ status?: string }>(await response.text());
+    const status = String(answer?.status || '');
+    return status === 'cancelling' || status === 'cancelled' ? status : 'not_running';
+  } catch (error) {
+    const status = (error as { status?: number }).status;
+    if (status === 404 || status === 405) {
+      throw new Error('this PACS does not support cancelling yet (plugin update needed)');
+    }
+    if (status === 403) {
+      throw new Error('you are not allowed to cancel AI runs');
+    }
+    throw error;
+  }
+}
+
+/** The run was cancelled by a user (progress status "cancelled"). */
+export function isCancelled(progress: { status?: string } | null | undefined) {
+  return ['cancelled', 'canceled'].includes(
+    String(progress?.status ?? '')
+      .trim()
+      .toLowerCase()
+  );
+}
+
+/**
+ * What a user cancelled, when the study's stopped stage is a cancel and not a
+ * failure (normalizeStatus reads "cancelled" as failed). The stage's message
+ * decides: a later viewer-side error (live.error) is a failure.
+ */
+export function cancelledTarget(state: AiStudyState): AiCancelTarget | null {
+  const text = state.error || '';
+  if (state.stage === 'reportFailed') {
+    return /\bcancel+ed\b/i.test(text) || (!text && isCancelled(state.report)) ? 'report' : null;
+  }
+  if (state.stage === 'analysisFailed') {
+    return /\bcancel+ed\b/i.test(text) || (!text && isCancelled(state.analysis)) ? 'analysis' : null;
+  }
+  return null;
+}
+
+/**
+ * A failure message as the dialog shows it: one plain sentence, and the raw
+ * text (URLs, HTTP codes, exception names) as details behind "Technical
+ * details". The raw text came straight from the plugin ("Report generation
+ * failed: 422 Client Error: Unprocessable Entity for url: https://...") and
+ * its long unbroken URL pushed the dialog's buttons out of line.
+ */
+export function describeAiError(raw: string | undefined | null, fallback: string) {
+  const text = String(raw || '').trim();
+  if (!text) {
+    return { summary: fallback, details: '' };
+  }
+  const plain = (summary: string) => ({ summary, details: text });
+  if (/cancel+ed by/i.test(text)) {
+    // "Report generation cancelled by <user> - press Try again ...": the card's
+    // own buttons say what can be done next.
+    return { summary: text.replace(/\s+-\s+.*$/, '').replace(/\.?$/, '.'), details: '' };
+  }
+  if (/server restart/i.test(text)) {
+    return plain('The server restarted while the AI was working on this study. Start it again.');
+  }
+  if (/\b401\b|unauthori[sz]ed/i.test(text)) {
+    return plain('The AI service refused the request (not authorised). The lab\'s AI key may be wrong or expired: contact support.');
+  }
+  if (/\b403\b|forbidden/i.test(text)) {
+    return plain('The AI service refused the request (not permitted): contact support.');
+  }
+  if (/\b422\b|unprocessable/i.test(text)) {
+    return plain('The AI service could not read the request: the PACS and the AI service versions do not match. Contact support.');
+  }
+  if (/timed? ?out|timeout|took too long/i.test(text)) {
+    return plain('The AI service took too long to answer. Try again in a few minutes.');
+  }
+  if (/connection|unreachable|max retries|name or service|could not be reached/i.test(text)) {
+    return plain('The AI service could not be reached. Check that the AI server is running, then try again.');
+  }
+  if (/\b5\d\d\b|bad gateway|service unavailable|internal server error/i.test(text)) {
+    return plain('The AI service had an error or was not available. Try again in a few minutes.');
+  }
+  // Anything else: the message without URLs, cut at a sentence.
+  const cleaned = text.replace(/\s*(for url:?\s*)?https?:\/\/\S+/gi, '').replace(/\s+/g, ' ').trim();
+  const short = cleaned.length > 220 ? `${cleaned.slice(0, 217).replace(/\s+\S*$/, '')}…` : cleaned;
+  return { summary: short || fallback, details: short === text ? '' : text };
+}
+
 export async function fetchReportProgress(options: RequestOptions) {
   return parseReportProgress(await fetchMetadataValue('reportGenerationProgress', options));
 }

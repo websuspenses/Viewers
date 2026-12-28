@@ -1288,6 +1288,7 @@ function WorkList({
             aiPipeline.generateReport(aiAnalysisStudy.studyInstanceUid, options)
           }
           onReanalyze={options => aiPipeline.reanalyze(aiAnalysisStudy.studyInstanceUid, options)}
+          onCancel={what => aiPipeline.cancel(aiAnalysisStudy.studyInstanceUid, what)}
           loadResult={options =>
             aiPipeline.loadReportResult(aiAnalysisStudy.studyInstanceUid, options)
           }

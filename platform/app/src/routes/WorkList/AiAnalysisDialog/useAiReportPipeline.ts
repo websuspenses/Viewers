@@ -5,7 +5,10 @@ import {
   ACTIVE_STAGES,
   AiLiveState,
   AiStudyFlags,
+  AiCancelStatus,
+  AiCancelTarget,
   AiStudyState,
+  cancelAiRun,
   deriveAiState,
   fetchAnalysisProgress,
   fetchFrameImages,
@@ -212,6 +215,36 @@ export default function useAiReportPipeline({
     [authHeaders, baseUrl, forgetFrames, markTriggered, patchLive]
   );
 
+  // Cancel (2026-12-28): asks the PACS to stop the study's analysis or report
+  // run. When nothing is running any more (a run left "started" by a server
+  // restart), the stored status is read at once instead of at the next tick.
+  const cancel = useCallback(
+    async (uid: string, what: AiCancelTarget): Promise<AiCancelStatus> => {
+      if (!baseUrl || !authHeaders) {
+        throw new Error('the PACS URL is not configured');
+      }
+      const request = { baseUrl, studyInstanceUid: uid, authHeaders };
+      const status = await cancelAiRun({ ...request, what });
+      if (status !== 'cancelling') {
+        try {
+          if (what === 'analysis') {
+            patchLive(uid, { analysisProgress: await fetchAnalysisProgress(request) });
+          } else {
+            const reportProgress = await fetchReportProgress(request);
+            if (normalizeStatus(reportProgress?.status) !== 'running') {
+              markTriggered(uid, false);
+            }
+            patchLive(uid, { reportProgress, triggered: false });
+          }
+        } catch {
+          // The next poll reads it.
+        }
+      }
+      return status;
+    },
+    [authHeaders, baseUrl, markTriggered, patchLive]
+  );
+
   const loadReportResult = useCallback(
     (uid: string, { force = false } = {}) => {
       if (!baseUrl) {
@@ -387,5 +420,5 @@ export default function useAiReportPipeline({
     []
   );
 
-  return { states, getState, generateReport, reanalyze, loadReportResult, loadFrameImages };
+  return { states, getState, generateReport, reanalyze, cancel, loadReportResult, loadFrameImages };
 }

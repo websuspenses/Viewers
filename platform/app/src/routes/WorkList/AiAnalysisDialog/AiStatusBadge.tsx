@@ -4,6 +4,8 @@ import classnames from 'classnames';
 import {
   AiStudyState,
   STAGE_LABELS,
+  cancelledTarget,
+  describeAiError,
   describeAnalysis,
   isAnalysisIncomplete,
   isAnalysisWaiting,
@@ -72,8 +74,14 @@ function getBadgeContent(state: AiStudyState) {
         ? { label: 'AI report ready - analysis incomplete', detail: describeAnalysis(state.analysis) || 'Some images were not read' }
         : { label: 'AI report ready', detail: 'Open the AI report' };
     case 'analysisFailed':
-    case 'reportFailed':
-      return { label: STAGE_LABELS[state.stage], detail: state.error || 'Open for details' };
+    case 'reportFailed': {
+      // Cancelled by a user (2026-12-28) reads as such, not as a failure.
+      const cancelled = cancelledTarget(state);
+      return {
+        label: cancelled ? (cancelled === 'analysis' ? 'Analysis cancelled' : 'Report cancelled') : STAGE_LABELS[state.stage],
+        detail: describeAiError(state.error, 'Open for details').summary,
+      };
+    }
     default:
       return { label: STAGE_LABELS.none, detail: 'No AI analysis for this study' };
   }

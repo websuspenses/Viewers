@@ -6,16 +6,18 @@ import CircularProgress from '@mui/material/CircularProgress';
 import CheckCircleIcon from '@mui/icons-material/CheckCircle';
 import ErrorOutlineIcon from '@mui/icons-material/ErrorOutline';
 import RadioButtonUncheckedIcon from '@mui/icons-material/RadioButtonUnchecked';
+import DoNotDisturbOnOutlinedIcon from '@mui/icons-material/DoNotDisturbOnOutlined';
 
 import {
   AiStudyState,
+  cancelledTarget,
   describeAnalysis,
   describeReportStep,
   getAnalysisPercent,
   getReportPercent,
 } from './aiPipeline';
 
-type StepStatus = 'pending' | 'running' | 'done' | 'failed';
+type StepStatus = 'pending' | 'running' | 'done' | 'failed' | 'cancelled';
 
 type TrackerStep = {
   key: string;
@@ -30,10 +32,14 @@ const STEP_ACCENTS: Record<StepStatus, string> = {
   running: '#2db4d3',
   done: '#21b59b',
   failed: '#ff8f7a',
+  cancelled: '#e0a44a',
 };
 
 function buildSteps(state: AiStudyState): TrackerStep[] {
-  const { stage, analysis, report, error } = state;
+  const { stage, analysis, report } = state;
+  // The whole message is in the status card under the tracker (2026-12-28):
+  // a failed step says only that it failed or was cancelled.
+  const cancelled = cancelledTarget(state);
   const analysisDone = !['none', 'analyzing', 'analysisFailed'].includes(stage);
 
   const analysisStep: TrackerStep = {
@@ -41,7 +47,9 @@ function buildSteps(state: AiStudyState): TrackerStep[] {
     title: 'Image analysis',
     status:
       stage === 'analysisFailed'
-        ? 'failed'
+        ? cancelled
+          ? 'cancelled'
+          : 'failed'
         : stage === 'analyzing'
         ? 'running'
         : analysisDone
@@ -52,8 +60,10 @@ function buildSteps(state: AiStudyState): TrackerStep[] {
       (stage === 'none' ? 'Starts automatically when the study is uploaded' : ''),
     percent: stage === 'analyzing' ? getAnalysisPercent(analysis) : undefined,
   };
-  if (stage === 'analysisFailed' && error) {
-    analysisStep.detail = [analysisStep.detail, error].filter(Boolean).join(' · ');
+  if (stage === 'analysisFailed') {
+    analysisStep.detail = [analysisStep.detail, cancelled ? 'Cancelled' : 'Failed (see below)']
+      .filter(Boolean)
+      .join(' · ');
   }
 
   const reportStep: TrackerStep = {
@@ -61,7 +71,9 @@ function buildSteps(state: AiStudyState): TrackerStep[] {
     title: 'Report generation',
     status:
       stage === 'reportFailed'
-        ? 'failed'
+        ? cancelled
+          ? 'cancelled'
+          : 'failed'
         : stage === 'queued' || stage === 'generating'
         ? 'running'
         : stage === 'ready'
@@ -71,7 +83,9 @@ function buildSteps(state: AiStudyState): TrackerStep[] {
       stage === 'queued'
         ? 'Queued — waiting for the report service'
         : stage === 'reportFailed'
-        ? error || describeReportStep(report) || 'Report generation failed'
+        ? cancelled
+          ? 'Cancelled'
+          : 'Failed (see below)'
         : describeReportStep(report) ||
           (stage === 'analyzed' ? 'Starts once image analysis completes' : ''),
     percent: stage === 'generating' ? getReportPercent(report) : undefined,
@@ -103,6 +117,9 @@ function StepIcon({ status }: { status: StepStatus }) {
   }
   if (status === 'failed') {
     return <ErrorOutlineIcon sx={sx} />;
+  }
+  if (status === 'cancelled') {
+    return <DoNotDisturbOnOutlinedIcon sx={sx} />;
   }
   return <RadioButtonUncheckedIcon sx={sx} />;
 }
@@ -142,6 +159,8 @@ export default function AiPipelineTracker({ state }: { state: AiStudyState }) {
                 ? 'rgba(45, 180, 211, 0.07)'
                 : step.status === 'failed'
                 ? 'rgba(255, 143, 122, 0.07)'
+                : step.status === 'cancelled'
+                ? 'rgba(224, 164, 74, 0.07)'
                 : 'transparent',
           }}
         >
@@ -186,7 +205,12 @@ export default function AiPipelineTracker({ state }: { state: AiStudyState }) {
                 <Box
                   role={step.status === 'running' ? 'status' : undefined}
                   sx={{
-                    color: step.status === 'failed' ? '#ffb4a6' : '#91b7c2',
+                    color:
+                      step.status === 'failed'
+                        ? '#ffb4a6'
+                        : step.status === 'cancelled'
+                        ? '#f1cf99'
+                        : '#91b7c2',
                     fontSize: 12,
                     marginTop: '2px',
                   }}
