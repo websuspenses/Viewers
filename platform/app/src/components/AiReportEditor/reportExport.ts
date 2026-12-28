@@ -61,11 +61,11 @@ function formatAge(value?: string) {
   return match ? `${match[1]}${match[2].toUpperCase()}` : '';
 }
 
-// The labs write age and sex into the patient name ("B.SRINIVASA RAO 47Y/M",
-// "R. GAGAN BABU 18MONTHS/M"); then they are not added again.
+// The labs write age and sex into the patient name ("A.PATIENT NAME 47Y/M",
+// "A. PATIENT 18MONTHS/M"); then they are not added again.
 const AGE_SEX_AT_END = /\b\d+\s*(?:Y|YRS?|YEARS?|M|MONTHS?|W|WEEKS?|D|DAYS?)\s*[/_\s]\s*[MFO]\s*$/i;
 
-/** Patient name with age and sex: "B.SRINIVASA RAO 47Y/M". */
+/** Patient name with age and sex: "A.PATIENT NAME 47Y/M". */
 export function patientWithAgeSex(header: StudyHeader | null) {
   const name = (header?.patientName || '').replace(/\s+/g, ' ').trim();
   if (AGE_SEX_AT_END.test(name)) {
@@ -81,8 +81,8 @@ const FILE_UNSAFE = /[\\/:*?"<>|]+/g;
 
 /**
  * Download / print file name:
- *   accepted  29102026_B.SRINIVASA RAO 47Y_M_012.pdf
- *   otherwise 29102026_DRAFT_B.SRINIVASA RAO 47Y_M_012.pdf
+ *   accepted  29102026_A.PATIENT NAME 47Y_M_012.pdf
+ *   otherwise 29102026_DRAFT_A.PATIENT NAME 47Y_M_012.pdf
  * The date is the study date (today when the study has none).
  */
 export function reportFileName(header: StudyHeader | null, accepted: boolean, ext: 'pdf' | 'docx') {
@@ -151,7 +151,7 @@ export async function loadReportLogo(urls = ['/logo.jpg', '/ohif-whitebg-logo.sv
 /**
  * The patient's name without the "22Y/F" the labs append to it, and age and
  * sex: from the DICOM tags, else from that suffix (2026-12-02: the printed
- * report read "M.RONIKA 22Y/F" as the name and only "F" as Age / Sex).
+ * report read "A.PATIENT 22Y/F" as the name and only "F" as Age / Sex).
  */
 export function nameAgeSex(header: StudyHeader | null) {
   const full = (header?.patientName || '').replace(/\s+/g, ' ').trim();

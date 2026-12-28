@@ -108,8 +108,8 @@ const CURRENT_NOTES_DAYS = 30;
  *
  * 1.6.43: another study's notes only when the history is this patient's (the
  * stored name and the study's patient name both known and the same). Lab
- * Patient IDs are reused: Gagan Babu's "Head injury, Fall down" (ID 012) was
- * read into Y. Venkata Ramana's normal study (ID 012) as a head injury.
+ * Patient IDs are reused: case 32's "Head injury, Fall down" (ID 012) was
+ * read into case 22's normal study (ID 012) as a head injury.
  *
  * 2026-11-24: notes marked as entered in error are never sent (a test "head
  * injury" note kept every later report of the study on the injury path).
@@ -132,7 +132,7 @@ export function clinicalHistoryText(history: PatientHistory, studyId?: string, p
     .slice(0, 1500);
 }
 
-/** "B.SRINIVASA RAO 47Y/M" and "b. srinivasa rao" compare equal: age / sex suffix and punctuation ignored. */
+/** "A.PATIENT NAME 47Y/M" and "a. patient name" compare equal: age / sex suffix and punctuation ignored. */
 export function sameName(left?: string | null, right?: string | null) {
   const key = (value?: string | null) =>
     (value || '')

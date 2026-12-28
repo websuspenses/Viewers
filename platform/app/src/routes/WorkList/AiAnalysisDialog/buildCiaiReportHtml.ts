@@ -386,8 +386,8 @@ const REPORT_CSS = `
   /* A long verdict box (four or more limitation lines, names to verify first):
      smaller limitation text and tighter tables; at the longest the paragraph on
      the three panels goes (each image page's captions say the same). Above
-     about 297 mm the footer lands on a page of its own (1.6.45: L. Durga's
-     cover was 309 mm, P. Mastani's 319 mm). */
+     about 297 mm the footer lands on a page of its own (1.6.45: case 25's
+     cover was 309 mm, case 21's 319 mm). */
   .verdict.is-tight .detail.limitation { font-size: 7.5pt; line-height: 1.3; }
   .tiles.is-tight .tile { padding: 2.2mm 2mm; }
   .facts.is-tight .key, .facts.is-tight .val { padding-top: 1.3mm; padding-bottom: 1.3mm; }
@@ -555,7 +555,7 @@ const REPORT_CSS = `
   .keep-with-footer .sheet-footer { margin-top: 8mm; }
   /* A sheet flowing over pages ends with its footer: its bottom padding came
      after the footer and, when the text filled the last page, printed a blank
-     page of its own (1.6.53, Y. Venkata Ramana's narrative). */
+     page of its own (1.6.53, case 22's narrative). */
   .sheet-flow { padding-bottom: 0; }
   /* A sheet's last small block and its footer (makeSheet with a tail). */
   .sheet-body.has-tail { display: flex; flex-direction: column; }
@@ -579,7 +579,7 @@ const REPORT_CSS = `
   .narrative th, .narrative td { border: 1px solid var(--line); padding: 1.6mm; text-align: left; vertical-align: top; }
   .narrative th { background: var(--panel); color: var(--navy); }
   .narrative tr { page-break-inside: avoid; break-inside: avoid; }
-  /* A short list stays together with its heading (LAKSHMI 2026-10-31: the
+  /* A short list stays together with its heading (earlier case E2 2026-10-31: the
      last recommendation alone on a page). */
   .narrative ul, .narrative ol { page-break-inside: avoid; break-inside: avoid; }
   h2.section, .section-rule { page-break-after: avoid; break-after: avoid; }
@@ -664,7 +664,7 @@ function sheetFooter(sectionLabel: string) {
  * A sheet. Its tail, when given (an image page's sign-off table, the cover's
  * disclaimer), stays with the footer: content that runs past one page takes
  * them both onto the next page, so the footer never prints on a page of its
- * own, whatever the study (1.6.45-1.6.46: Durga's cover, K. Venkata Ramana's
+ * own, whatever the study (1.6.45-1.6.46: case 25's cover, case 1's
  * image page with its largest-extent row). On a page that fits, the footer
  * stays at the bottom.
  */
@@ -836,7 +836,7 @@ function severityTag(severity: string) {
 }
 
 // ai-analysis ends the description of a merged lesion with its other names.
-// An image page lists the first few: L. Durga's 25 names pushed the page's
+// An image page lists the first few: case 25's 25 names pushed the page's
 // footer onto a page of its own (1.6.45). The findings table lists them all.
 const ALSO_REPORTED = 'Also reported on neighbouring slices as: ';
 const ALSO_REPORTED_ON_IMAGE_PAGE = 6;
@@ -883,7 +883,7 @@ function estimateRowMm(finding: GroupedFinding, descriptionColumnChars: number) 
   const id = 3.5;
   const location = Math.ceil((finding.locations.join('; ') || '-').length / 16) * 3.6;
   // The narrow marked-box column: "6.8 × 21 mm (largest of 2 boxes)" takes five
-  // lines (1.6.53: M. Pedda Narasamma's table pushed its footer onto a page of its own).
+  // lines (1.6.53: case 27's table pushed its footer onto a page of its own).
   const box = finding.tier === 'measured' ? Math.ceil(finding.imageMeasurement.display.length / 7) * 3.6 : 3.6;
   return Math.max(text, id, location, box, 4) + 5.5;
 }

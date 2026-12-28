@@ -121,7 +121,7 @@ export default function useAiReportPipeline({
 
   // A report run rewrites a study's frame images under the same paths, so the
   // images cached for the study are dropped whenever its result is requested
-  // again (K.CHINNA 2026-10-30: the PDF showed the previous run's markings).
+  // again (earlier case E1 2026-10-30: the PDF showed the previous run's markings).
   const forgetFrames = useCallback((uid: string) => {
     for (const key of [...frameCache.current.keys()]) {
       if (key.startsWith(`${uid}:`)) {

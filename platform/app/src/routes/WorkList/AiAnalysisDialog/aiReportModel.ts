@@ -567,7 +567,7 @@ export function isReportableFinding(finding: {
   key_finding?: boolean;
 }) {
   // A finding the Impression states always has its row and evidence page
-  // (1.6.37; LAKSHMI: a stated low-rated small-vessel change had neither).
+  // (1.6.37; earlier case E2: a stated low-rated small-vessel change had neither).
   return (
     finding.keyFinding === true ||
     finding.key_finding === true ||
@@ -589,7 +589,7 @@ export const NO_FINDING_HEADLINE = 'No AI finding passed the automated checks';
  * The study result line (PDF cover, beta report page): what the Impression
  * states (ai-analysis 1.6.36 key_finding; before it, every row of the table),
  * then the low-priority rest and the physiological calcifications, which are
- * observations, not findings (1.6.37; B. SUJATHA, normal, read "6 distinct
+ * observations, not findings (1.6.37; earlier case E4, normal, read "6 distinct
  * findings"). grouped: the findings table rows.
  */
 export function studyHeadline(
@@ -781,7 +781,7 @@ export function groupEvidenceFindings(evidence: EvidenceFinding[]): GroupedFindi
       return bySeverity;
     }
     // Blood before air inside the skull before the other time-critical
-    // readings (ai-analysis 1.6.57; L. Durga: 4.5 mm² of air at the eyelid
+    // readings (ai-analysis 1.6.57; case 25: 4.5 mm² of air at the eyelid
     // came before her 91 ml bleed, both high, ordered by finding ID).
     const byUrgency = urgencyOf(left) - urgencyOf(right);
     if (byUrgency !== 0) {
@@ -969,7 +969,7 @@ export function normalizeAiPayload(payload: AiCompletePayload | null): AiComplet
  * The key of a frame's images and markings. One instance is read in several
  * windows (brain, subdural, bone) and measured by the head CT screen, each a
  * series of its own with the same frame_key (the instance ID): the series tells
- * them apart (1.6.42; R. Gagan Babu: the screen's left frontal collection was
+ * them apart (1.6.42; case 32: the screen's left frontal collection was
  * shown with the brain series' calcification box on image 70). Results from
  * before 1.6.42 carry no series on the heatmaps listed outside a series.
  */
@@ -1418,7 +1418,7 @@ export function summarizeStudySeverities<
   T extends { severity?: string; description?: string; reviewTier?: string }
 >(findings: T[]) {
   // A physiological calcification not marked on an image keeps the review's
-  // "[Verify: not marked ...]" note, but it is not pending (1.6.45: Durga's
+  // "[Verify: not marked ...]" note, but it is not pending (1.6.45: case 25's
   // cover counted 4 of them as flagged for verification).
   const flagged = findings.filter(finding => isFlaggedFinding(finding) && !isPhysiological(finding));
   return {
